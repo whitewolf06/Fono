@@ -126,11 +126,12 @@ mod platform {
         },
         UI::Accessibility::{
             CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationValuePattern,
-            TreeScope_Element, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId,
-            UIA_EditControlTypeId, UIA_HasKeyboardFocusPropertyId, UIA_IsEnabledPropertyId,
-            UIA_IsPasswordPropertyId, UIA_IsTextEditPatternAvailablePropertyId,
+            TreeScope_Element, UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId,
+            UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_HasKeyboardFocusPropertyId,
+            UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId,
+            UIA_IsTextEditPatternAvailablePropertyId, UIA_IsTextPatternAvailablePropertyId,
             UIA_ProcessIdPropertyId, UIA_RuntimeIdPropertyId, UIA_ValueIsReadOnlyPropertyId,
-            UIA_ValuePatternId,
+            UIA_ValuePatternId, UIA_CONTROLTYPE_ID, UIA_PROPERTY_ID,
         },
         UI::Input::KeyboardAndMouse::{SendInput, INPUT},
         UI::WindowsAndMessaging::{
@@ -202,7 +203,7 @@ mod platform {
                 let cache = automation.as_ref().and_then(|a| cache_request(a).ok());
                 while let Ok(request) = rx.recv() {
                     let target = answer_probe(&request, || {
-                        query_cached(automation.as_ref()?, cache.as_ref()?)
+                        query_cached(automation.as_ref()?, cache.as_ref()?, FieldUse::Insertion)
                             .map(|(target, _)| target)
                     });
                     let _ = request.reply.send(target);
@@ -270,6 +271,7 @@ mod platform {
             UIA_RuntimeIdPropertyId,
             UIA_ValueIsReadOnlyPropertyId,
             UIA_IsTextEditPatternAvailablePropertyId,
+            UIA_IsTextPatternAvailablePropertyId,
         ] {
             cache.AddProperty(property)?;
         }
@@ -283,12 +285,38 @@ mod platform {
         TextTarget,
         windows::Win32::UI::Accessibility::IUIAutomationElement,
     )> {
-        query_cached(automation, &cache_request(automation).ok()?)
+        query_cached(
+            automation,
+            &cache_request(automation).ok()?,
+            FieldUse::Selection,
+        )
+    }
+
+    enum FieldUse {
+        Insertion,
+        Selection,
+    }
+
+    fn accepts_editable_control(
+        kind: UIA_CONTROLTYPE_ID,
+        field_use: FieldUse,
+        writable_value: impl FnOnce() -> bool,
+        pattern_available: impl FnOnce(UIA_PROPERTY_ID) -> bool,
+    ) -> bool {
+        if kind == UIA_EditControlTypeId || kind == UIA_DocumentControlTypeId {
+            return writable_value() || pattern_available(UIA_IsTextEditPatternAvailablePropertyId);
+        }
+        // Some providers expose Value even for selection-only combo boxes.
+        kind == UIA_ComboBoxControlTypeId
+            && matches!(field_use, FieldUse::Insertion)
+            && writable_value()
+            && pattern_available(UIA_IsTextPatternAvailablePropertyId)
     }
 
     unsafe fn query_cached(
         automation: &IUIAutomation,
         cache: &IUIAutomationCacheRequest,
+        field_use: FieldUse,
     ) -> Option<(
         TextTarget,
         windows::Win32::UI::Accessibility::IUIAutomationElement,
@@ -304,20 +332,24 @@ mod platform {
         {
             return None;
         }
-        let kind = element.CachedControlType().ok()?;
-        if kind != UIA_EditControlTypeId && kind != UIA_DocumentControlTypeId {
-            return None;
-        }
-        let editable = element
-            .GetCachedPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-            .ok()
-            .and_then(|pattern| pattern.CachedIsReadOnly().ok())
-            .is_some_and(|readonly| !readonly.as_bool())
-            || element
-                .GetCachedPropertyValue(UIA_IsTextEditPatternAvailablePropertyId)
-                .ok()
-                .and_then(|value| bool::try_from(&value).ok())
-                .unwrap_or(false);
+        let editable = accepts_editable_control(
+            element.CachedControlType().ok()?,
+            field_use,
+            || {
+                element
+                    .GetCachedPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .ok()
+                    .and_then(|pattern| pattern.CachedIsReadOnly().ok())
+                    .is_some_and(|readonly| !readonly.as_bool())
+            },
+            |property| {
+                element
+                    .GetCachedPropertyValue(property)
+                    .ok()
+                    .and_then(|value| bool::try_from(&value).ok())
+                    .unwrap_or(false)
+            },
+        );
         if !editable {
             return None;
         }
@@ -436,6 +468,60 @@ mod platform {
                 focus: 2,
                 process: 3,
                 runtime_id: vec![4, 5],
+            }
+        }
+
+        #[test]
+        fn insertion_accepts_only_combo_boxes_with_writable_value_and_text_pattern() {
+            assert!(accepts_editable_control(
+                UIA_ComboBoxControlTypeId,
+                FieldUse::Insertion,
+                || true,
+                |property| property == UIA_IsTextPatternAvailablePropertyId,
+            ));
+            assert!(!accepts_editable_control(
+                UIA_ComboBoxControlTypeId,
+                FieldUse::Insertion,
+                || true,
+                |property| property == UIA_IsTextEditPatternAvailablePropertyId,
+            ));
+            assert!(!accepts_editable_control(
+                UIA_ComboBoxControlTypeId,
+                FieldUse::Insertion,
+                || false,
+                |_| true,
+            ));
+            assert!(!accepts_editable_control(
+                UIA_ComboBoxControlTypeId,
+                FieldUse::Selection,
+                || true,
+                |_| true,
+            ));
+        }
+
+        #[test]
+        fn edit_and_document_still_accept_value_or_text_edit() {
+            for kind in [UIA_EditControlTypeId, UIA_DocumentControlTypeId] {
+                for field_use in [FieldUse::Insertion, FieldUse::Selection] {
+                    assert!(accepts_editable_control(
+                        kind,
+                        field_use,
+                        || false,
+                        |property| property == UIA_IsTextEditPatternAvailablePropertyId,
+                    ));
+                }
+                assert!(accepts_editable_control(
+                    kind,
+                    FieldUse::Insertion,
+                    || true,
+                    |_| false,
+                ));
+                assert!(!accepts_editable_control(
+                    kind,
+                    FieldUse::Insertion,
+                    || false,
+                    |_| false,
+                ));
             }
         }
 

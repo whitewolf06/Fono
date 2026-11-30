@@ -48,6 +48,87 @@ pub(crate) fn attach(window: &tauri::WebviewWindow) {
     let _ = window;
 }
 
+/// Called on the UI thread when the latest overlay state needs a window.
+/// An in-flight WebView replacement owns the label until it finishes.
+#[cfg(windows)]
+pub(crate) fn create_missing_overlay(
+    app: &tauri::AppHandle,
+) -> crate::error::AppResult<Option<tauri::WebviewWindow>> {
+    let Some(runtime) = app.try_state::<Runtime>() else {
+        return Ok(None);
+    };
+    if runtime.policy.lock().is_closed()
+        || runtime.rebuilding.active()
+        || runtime.replacements.lock().contains_key(&Surface::Overlay)
+    {
+        return Ok(None);
+    }
+    let _activity = crate::application::updates::activity::lease()?;
+    let _rebuilding = runtime.rebuilding.start();
+    let mut config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|config| config.label == "overlay")
+        .cloned()
+        .ok_or(tauri::Error::WindowNotFound)?;
+    config.visible = false;
+    config.focus = false;
+    let window = crate::app_runtime::create_window(app, &config)?;
+    if runtime.policy.lock().is_closed() {
+        window.destroy()?;
+        return Ok(None);
+    }
+    Ok(Some(window))
+}
+
+pub(crate) fn show_overlay_surface(window: &tauri::WebviewWindow, rebind: bool) -> bool {
+    #[cfg(windows)]
+    {
+        windows::show_overlay_surface(window, rebind)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, rebind);
+        true
+    }
+}
+
+pub(crate) fn recover_overlay_after_show_error(app: &tauri::AppHandle) {
+    #[cfg(windows)]
+    if let Some(runtime) = app.try_state::<Runtime>() {
+        let ticket = runtime.policy.lock().request_after_overlay_show_failure();
+        if let Some(ticket) = ticket {
+            schedule_recovery(app.clone(), ticket, runtime.policy.clone());
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
+pub(crate) fn overlay_hidden(app: &tauri::AppHandle) {
+    #[cfg(windows)]
+    if let Some(runtime) = app.try_state::<Runtime>() {
+        runtime.policy.lock().overlay_hidden();
+    }
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
+/// An explicit overlay reset also checks whether its renderer still responds.
+pub(crate) fn check_overlay_renderer(app: &tauri::AppHandle) {
+    #[cfg(windows)]
+    if let Some(runtime) = app.try_state::<Runtime>() {
+        let instance = runtime.policy.lock().instance(Surface::Overlay);
+        if instance != 0 {
+            request(app.clone(), Surface::Overlay, instance);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
 pub(crate) fn shutdown(app: &tauri::AppHandle) {
     #[cfg(windows)]
     {
@@ -75,6 +156,12 @@ fn request(app: tauri::AppHandle, surface: Surface, instance: u64) {
     let Some(ticket) = policy.lock().request(surface, instance) else {
         return;
     };
+    schedule_recovery(app, ticket, policy);
+}
+
+#[cfg(windows)]
+fn schedule_recovery(app: tauri::AppHandle, ticket: Ticket, policy: Arc<Mutex<Policy>>) {
+    let surface = ticket.surface;
     let Ok(activity) = crate::application::updates::activity::lease() else {
         policy.lock().finish(ticket);
         return;
@@ -89,7 +176,7 @@ fn request(app: tauri::AppHandle, surface: Surface, instance: u64) {
             event = "webview_recovery",
             window = surface.label(),
             stage = "probe",
-            "checking renderer after display resume"
+            "checking WebView2 renderer"
         );
         if windows::probe(&app, ticket, policy.clone()).await {
             policy.lock().finish(ticket);
@@ -222,6 +309,9 @@ pub(crate) fn destroyed(app: &tauri::AppHandle, label: &str) {
             return;
         };
         if !runtime.replacements.lock().contains_key(&surface) {
+            if surface == Surface::Overlay && !runtime.policy.lock().is_closed() {
+                crate::overlay::request_visibility(app);
+            }
             return;
         }
         let dispatch = app.clone();
@@ -267,6 +357,9 @@ fn complete_recreate(app: &tauri::AppHandle, surface: Surface) {
         }
         replacement.set_size(restore.size)?;
         replacement.set_position(restore.position)?;
+        if surface == Surface::Overlay {
+            return Ok(());
+        }
         if restore.maximized {
             replacement.maximize()?;
         }
@@ -276,11 +369,15 @@ fn complete_recreate(app: &tauri::AppHandle, surface: Surface) {
         if restore.minimized {
             replacement.minimize()?;
         }
-        if surface == Surface::Overlay {
-            crate::overlay::request_visibility(app);
-        }
         Ok(())
     })();
+    // Either recovery can defer a missing overlay while WebView2 is creating
+    // a native window. Reconcile after the owner returns to the UI loop.
+    if (surface == Surface::Overlay || app.get_webview_window("overlay").is_none())
+        && !runtime.policy.lock().is_closed()
+    {
+        crate::overlay::request_visibility(app);
+    }
     tracing::warn!(
         event = "webview_recovery",
         window = surface.label(),

@@ -42,6 +42,7 @@ pub(super) struct Policy {
     next: u64,
     slots: [Slot; 2],
     closed: bool,
+    overlay_show_recovery_requested: bool,
 }
 
 impl Policy {
@@ -78,8 +79,28 @@ impl Policy {
         Some(ticket)
     }
 
+    pub fn request_after_overlay_show_failure(&mut self) -> Option<Ticket> {
+        let instance = self.slot(Surface::Overlay).instance;
+        if instance == 0 || self.closed || self.overlay_show_recovery_requested {
+            return None;
+        }
+        // Keep this budget across replacements. The new renderer can also fail
+        // when it is shown for the same recording or preview.
+        self.overlay_show_recovery_requested = true;
+        self.request(Surface::Overlay, instance)
+    }
+
+    pub fn overlay_hidden(&mut self) {
+        self.overlay_show_recovery_requested = false;
+    }
+
     pub fn current(&self, ticket: Ticket) -> bool {
         !self.closed && self.slot(ticket.surface).pending == Some(ticket)
+    }
+
+    #[cfg(windows)]
+    pub fn instance(&self, surface: Surface) -> u64 {
+        self.slot(surface).instance
     }
 
     pub fn finish(&mut self, ticket: Ticket) {
@@ -146,6 +167,25 @@ pub(super) fn refresh<S: RenderSurface>(surface: &S) -> Result<(), S::Error> {
     // Restore even after a bounds error: do not leave a healthy controller hidden.
     let restore = surface.set_visible(true);
     refresh.and(restore)
+}
+
+/// The native overlay just opened. Rebind the controller even if it still
+/// reports itself as hidden, and make it visible even after a bounds error.
+pub(super) fn show<S: RenderSurface>(surface: &S) -> Result<(), S::Error> {
+    let bounds = surface.refresh_bounds();
+    let visibility = surface.set_visible(true);
+    bounds.and(visibility)
+}
+
+pub(super) fn reconcile_visible<S: RenderSurface>(
+    surface: &S,
+    rebind: bool,
+) -> Result<(), S::Error> {
+    match surface.visible() {
+        Ok(true) if !rebind => Ok(()),
+        Ok(true) => refresh(surface),
+        _ => show(surface),
+    }
 }
 
 #[cfg(test)]

@@ -150,6 +150,21 @@ async fn window_failure_reaches_the_async_command_without_blocking_ui() {
         .contains("injected window failure"));
 }
 
+#[test]
+fn failed_layout_does_not_prevent_overlay_show() {
+    let shown = crate::overlay::show_with_available_layout(
+        Err(AppError::Internal("monitor unavailable".into())),
+        || Ok(()),
+    );
+    assert!(shown.is_ok());
+
+    let result = crate::overlay::show_with_available_layout(
+        Err(AppError::Internal("monitor unavailable".into())),
+        || Err(AppError::Internal("show failed".into())),
+    );
+    assert!(result.unwrap_err().to_string().contains("show failed"));
+}
+
 #[tokio::test]
 async fn discarded_ui_task_resolves_with_error_instead_of_waiting_forever() {
     let (sender, mut receiver) = unbounded_channel();

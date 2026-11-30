@@ -38,6 +38,21 @@ fn replacing_a_window_invalidates_old_hooks_and_timeouts() {
 }
 
 #[test]
+fn repeated_show_failures_get_one_recovery_per_visible_interval() {
+    let mut policy = Policy::default();
+    let first = policy.attach(Surface::Overlay);
+    let ticket = policy.request_after_overlay_show_failure().unwrap();
+    assert_eq!(ticket.instance, first);
+    assert!(policy.request_after_overlay_show_failure().is_none());
+    policy.detach(Surface::Overlay, first);
+    let replacement = policy.attach(Surface::Overlay);
+    assert!(policy.request_after_overlay_show_failure().is_none());
+    policy.overlay_hidden();
+    let ticket = policy.request_after_overlay_show_failure().unwrap();
+    assert_eq!(ticket.instance, replacement);
+}
+
+#[test]
 fn destroyed_windows_cannot_be_repaired_by_a_late_callback() {
     let mut policy = Policy::default();
     let instance = policy.attach(Surface::Settings);
@@ -153,6 +168,29 @@ fn visible_surface_is_rebound_and_restored_without_navigation() {
 fn refresh_error_still_restores_the_original_visibility() {
     let surface = surface(true, true, false);
     assert_eq!(refresh(&surface), Err("bounds"));
+    assert_eq!(*surface.calls.borrow(), ["hide", "bounds", "restore"]);
+}
+
+#[test]
+fn opening_overlay_restores_a_hidden_controller_even_after_bounds_failure() {
+    let surface = surface(false, true, false);
+    assert_eq!(reconcile_visible(&surface, false), Err("bounds"));
+    assert_eq!(*surface.calls.borrow(), ["bounds", "restore"]);
+}
+
+#[test]
+fn explicit_overlay_reset_rebinds_a_controller_that_already_reports_visible() {
+    let surface = surface(true, false, false);
+    reconcile_visible(&surface, false).unwrap();
+    assert!(surface.calls.borrow().is_empty());
+    reconcile_visible(&surface, true).unwrap();
+    assert_eq!(*surface.calls.borrow(), ["hide", "bounds", "restore"]);
+}
+
+#[test]
+fn visibility_retry_reports_a_bounds_error_even_if_controller_is_visible() {
+    let surface = surface(true, true, false);
+    assert_eq!(reconcile_visible(&surface, true), Err("bounds"));
     assert_eq!(*surface.calls.borrow(), ["hide", "bounds", "restore"]);
 }
 

@@ -1,6 +1,10 @@
 use tauri::{AppHandle, Manager};
 
-use crate::{state::AppState, types::PipelineState};
+use crate::{
+    error::{AppError, AppResult},
+    state::AppState,
+    types::PipelineState,
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct Snapshot {
@@ -35,44 +39,77 @@ pub(crate) fn request(app: &AppHandle) {
     let requested_at = std::time::Instant::now();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let read_app = app.clone();
-        let apply_app = app.clone();
-        let result = super::dispatch::run_latest(
-            app,
-            move || read(&read_app),
-            move |snapshot| {
-                let Some(window) = apply_app.get_webview_window("overlay") else {
-                    return Ok(());
-                };
-                if snapshot.visible() {
-                    let result = super::show_window_on_ui(&apply_app, &window);
-                    #[cfg(all(windows, debug_assertions))]
-                    if result.is_ok() && snapshot.phase == PipelineState::Listening {
-                        if let Some(operation) = apply_app
-                            .state::<crate::pipeline::Pipeline>()
-                            .current_operation()
-                            .filter(|op| op.source == fono_core::OperationSource::WakeWord)
-                        {
-                            tracing::info!(
-                                event = "lira_overlay_visibility_applied",
-                                operation = operation.id,
-                                dispatch_ms = requested_at.elapsed().as_millis() as u64,
-                                "wake overlay visibility applied on UI thread"
-                            );
-                        }
-                    }
-                    result
-                } else {
-                    window.hide().map_err(crate::error::AppError::from)
-                }
-            },
-        )
-        .await;
-        if result.is_err() {
-            // The operation was already committed; window failure cannot retain it.
-            tracing::warn!("could not synchronize overlay visibility on UI thread");
+        if synchronize(&app, requested_at, false).await.is_ok() {
+            return;
+        }
+        tracing::debug!("retrying overlay visibility after a window or renderer error");
+        // Give a transient failure one more chance. The callback reads
+        // current state again, so this cannot reopen a finished session.
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        if synchronize(&app, requested_at, true).await.is_err() {
+            tracing::warn!("could not synchronize overlay visibility on UI thread after retry");
         }
     });
-    #[cfg(not(all(windows, debug_assertions)))]
-    let _ = requested_at;
+}
+
+async fn synchronize(
+    app: &AppHandle,
+    requested_at: std::time::Instant,
+    retry: bool,
+) -> AppResult<()> {
+    let read_app = app.clone();
+    let apply_app = app.clone();
+    super::dispatch::run_latest(
+        app.clone(),
+        move || read(&read_app),
+        move |snapshot| {
+            let (window, snapshot) = match apply_app.get_webview_window("overlay") {
+                Some(window) => (Some(window), snapshot),
+                #[cfg(windows)]
+                None if snapshot.visible() => {
+                    let Some(window) = crate::webview_recovery::create_missing_overlay(&apply_app)?
+                    else {
+                        return Ok(());
+                    };
+                    // Window creation can process nested UI messages.
+                    (Some(window), read(&apply_app))
+                }
+                None => (None, snapshot),
+            };
+            if !snapshot.visible() {
+                crate::webview_recovery::overlay_hidden(&apply_app);
+                return window.map_or(Ok(()), |window| window.hide().map_err(AppError::from));
+            }
+            let Some(window) = window else {
+                return Ok(());
+            };
+            if !super::show_window_on_ui(&apply_app, &window, retry)? {
+                if retry && read(&apply_app).visible() {
+                    crate::webview_recovery::recover_overlay_after_show_error(&apply_app);
+                }
+                return Err(AppError::Internal(
+                    "could not refresh overlay renderer".into(),
+                ));
+            }
+            #[cfg(all(windows, debug_assertions))]
+            if snapshot.phase == PipelineState::Listening {
+                if let Some(operation) = apply_app
+                    .state::<crate::pipeline::Pipeline>()
+                    .current_operation()
+                    .filter(|op| op.source == fono_core::OperationSource::WakeWord)
+                {
+                    tracing::info!(
+                        event = "lira_overlay_visibility_applied",
+                        operation = operation.id,
+                        dispatch_ms = requested_at.elapsed().as_millis() as u64,
+                        "wake overlay visibility applied on UI thread"
+                    );
+                }
+            }
+            #[cfg(not(all(windows, debug_assertions)))]
+            let _ = requested_at;
+            Ok(())
+        },
+    )
+    .await
 }

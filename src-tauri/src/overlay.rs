@@ -105,6 +105,7 @@ pub async fn show_overlay_preview(
         app,
         ticket,
         Some((overlay_scale, overlay_opacity, overlay_mini_mode)),
+        false,
     )
     .await
 }
@@ -113,10 +114,16 @@ async fn show_preview_ticket(
     app: AppHandle,
     ticket: u64,
     appearance: Option<(f32, f32, bool)>,
+    recover_renderer: bool,
 ) -> AppResult<()> {
     let ui_app = app.clone();
     dispatch::run(app, move || {
         let runtime = ui_app.state::<OverlayRuntime>();
+        if !preview_ticket_current(&runtime, ticket) {
+            return Ok(());
+        }
+        let window = preview_window_on_ui(&ui_app)?;
+        // Creating WebView2 can dispatch a newer preview or cancellation.
         if !preview_ticket_current(&runtime, ticket) {
             return Ok(());
         }
@@ -135,15 +142,21 @@ async fn show_preview_ticket(
             overlay_mini_mode,
         };
         *runtime.preview.lock() = Some(preview);
-        if let Err(error) =
-            overlay_window(&ui_app).and_then(|window| show_window_on_ui(&ui_app, &window))
-        {
-            *runtime.preview.lock() = None;
-            let _ = ui_app.emit("overlay-preview", Option::<OverlayPreview>::None);
-            return Err(error);
-        }
+        let renderer_ready = match show_window_on_ui(&ui_app, &window, recover_renderer) {
+            Ok(renderer_ready) => renderer_ready,
+            Err(error) => {
+                *runtime.preview.lock() = None;
+                let _ = ui_app.emit("overlay-preview", Option::<OverlayPreview>::None);
+                return Err(error);
+            }
+        };
         // Cleanup belongs to the owned window task, even if its caller is cancelled.
         arm_preview_expiry(ui_app.clone(), ticket);
+        if recover_renderer {
+            crate::webview_recovery::check_overlay_renderer(&ui_app);
+        } else if !renderer_ready {
+            crate::webview_recovery::recover_overlay_after_show_error(&ui_app);
+        }
         ui_app.emit("overlay-preview", Some(preview))?;
         Ok(())
     })
@@ -180,12 +193,26 @@ pub async fn reset_overlay_position(app: AppHandle) -> AppResult<()> {
         .run(async move {
             let _activity = activity;
             let ui_app = owned_app.clone();
-            let (x, y) = dispatch::run(owned_app.clone(), move || {
-                window_layout::place(&ui_app, &overlay_window(&ui_app)?, None)
+            let placement = dispatch::run(owned_app.clone(), move || {
+                let runtime = ui_app.state::<OverlayRuntime>();
+                if !preview_ticket_current(&runtime, ticket) {
+                    return Ok(None);
+                }
+                let window = preview_window_on_ui(&ui_app)?;
+                if !preview_ticket_current(&runtime, ticket) {
+                    return Ok(None);
+                }
+                window_layout::place(&ui_app, &window, None).map(Some)
             })
-            .await?;
-            persist_position(&owned_app, x, y).await?;
-            show_preview_ticket(owned_app, ticket, None).await
+            .await;
+            let position = match placement {
+                Ok(Some((x, y))) => persist_position(&owned_app, x, y).await,
+                Ok(None) => return Ok(()),
+                Err(error) => Err(error),
+            };
+            // Repair the renderer even if placing or saving the new position failed.
+            let preview = show_preview_ticket(owned_app, ticket, None, true).await;
+            position.and(preview)
         })
         .await
 }
@@ -207,11 +234,50 @@ pub fn restore_position(app: &AppHandle, _settings: &Settings) -> AppResult<()> 
 }
 
 /// Called only inside dispatch::run's main-thread callback.
-fn show_window_on_ui(app: &AppHandle, window: &WebviewWindow) -> AppResult<()> {
-    window_layout::apply(app, window)?;
-    window.unminimize()?;
-    window.show()?;
-    Ok(())
+fn show_window_on_ui(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    rebind_renderer: bool,
+) -> AppResult<bool> {
+    let minimized = window.is_minimized().unwrap_or(false);
+    let opening = minimized || !window.is_visible().unwrap_or(false);
+    show_with_available_layout(window_layout::apply(app, window), || {
+        if minimized && window.unminimize().is_err() {
+            tracing::warn!("could not unminimize overlay before showing it");
+        }
+        window.show()?;
+        if !window.is_visible()? || window.is_minimized()? {
+            return Err(AppError::Internal(
+                "Окно индикатора осталось скрытым".into(),
+            ));
+        }
+        Ok(())
+    })?;
+    Ok(crate::webview_recovery::show_overlay_surface(
+        window,
+        opening || rebind_renderer,
+    ))
+}
+
+fn preview_window_on_ui(app: &AppHandle) -> AppResult<WebviewWindow> {
+    if let Some(window) = app.get_webview_window("overlay") {
+        return Ok(window);
+    }
+    #[cfg(windows)]
+    if let Some(window) = crate::webview_recovery::create_missing_overlay(app)? {
+        return Ok(window);
+    }
+    overlay_window(app)
+}
+
+fn show_with_available_layout(
+    layout: AppResult<OverlayDimensions>,
+    show: impl FnOnce() -> AppResult<()>,
+) -> AppResult<()> {
+    if layout.is_err() {
+        tracing::warn!("could not update overlay layout; showing at last available bounds");
+    }
+    show()
 }
 
 /// Called by the debounced renderer movement listener. Check the live window,

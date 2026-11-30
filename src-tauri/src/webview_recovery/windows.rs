@@ -15,8 +15,9 @@ use windows::Win32::{
     UI::{
         Shell::{DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            DEVICE_NOTIFY_WINDOW_HANDLE, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMECRITICAL,
-            PBT_APMRESUMESUSPEND, WM_DISPLAYCHANGE, WM_NCDESTROY, WM_POWERBROADCAST,
+            IsIconic, IsWindowVisible, DEVICE_NOTIFY_WINDOW_HANDLE, PBT_APMRESUMEAUTOMATIC,
+            PBT_APMRESUMECRITICAL, PBT_APMRESUMESUSPEND, WM_DISPLAYCHANGE, WM_NCDESTROY,
+            WM_POWERBROADCAST,
         },
     },
 };
@@ -146,17 +147,41 @@ impl RenderSurface for Controller {
     }
 }
 
+pub(super) fn show_overlay_surface(window: &WebviewWindow, rebind: bool) -> bool {
+    // This is called on Tauri's UI thread, where with_webview invokes its
+    // callback inline. Never wait on the UI thread if the callback is missing.
+    let (sender, mut receiver) = tokio::sync::oneshot::channel();
+    let queued = window.with_webview(move |webview| {
+        let surface = Controller(webview.controller());
+        let _ = sender.send(policy::reconcile_visible(&surface, rebind).is_ok());
+    });
+    queued.is_ok() && matches!(receiver.try_recv(), Ok(true))
+}
+
 pub(super) async fn probe(app: &AppHandle, ticket: Ticket, policy: Arc<Mutex<Policy>>) -> bool {
     let Some(window) = app.get_webview_window(ticket.surface.label()) else {
         return false;
     };
+    let hwnd = window.hwnd().ok().map(|handle| handle.0 as isize);
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let queued = window.with_webview(move |webview| {
         if !policy.lock().current(ticket) {
             return;
         }
         let controller = webview.controller();
-        let surface_ready = policy::refresh(&Controller(controller.clone())).is_ok();
+        let surface = Controller(controller.clone());
+        let overlay_shown = ticket.surface == Surface::Overlay
+            && hwnd.is_some_and(|handle| {
+                let hwnd = HWND(handle as *mut _);
+                // SAFETY: read visibility from this probe's current HWND on the UI thread.
+                unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }
+            });
+        let surface_ready = if overlay_shown && !surface.visible().unwrap_or(false) {
+            policy::show(&surface)
+        } else {
+            policy::refresh(&surface)
+        }
+        .is_ok();
         if !surface_ready {
             tracing::warn!(
                 event = "webview_recovery",
