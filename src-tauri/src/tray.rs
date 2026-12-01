@@ -17,6 +17,9 @@ use crate::{
     types::{PipelineState, UiLocale},
 };
 
+#[cfg(windows)]
+const RESTART_OVERLAY_MENU_ID: &str = "restart_overlay";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Status {
     Ready,
@@ -130,6 +133,15 @@ fn pause_label(paused: bool, locale: UiLocale) -> &'static str {
     }
 }
 
+#[cfg(windows)]
+fn restart_overlay_label(locale: UiLocale) -> &'static str {
+    if locale == UiLocale::En {
+        "Restart indicator"
+    } else {
+        "Перезапустить индикатор"
+    }
+}
+
 #[cfg(feature = "wake-word")]
 fn wake_label(enabled: bool, locale: UiLocale) -> &'static str {
     if locale == UiLocale::En {
@@ -148,6 +160,8 @@ fn wake_label(enabled: bool, locale: UiLocale) -> &'static str {
 
 struct TrayPresentation {
     show: MenuItem<Wry>,
+    #[cfg(windows)]
+    restart_overlay: MenuItem<Wry>,
     quit: MenuItem<Wry>,
     icon: TrayIcon<Wry>,
     base: Image<'static>,
@@ -171,6 +185,10 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
         },
     )
     .build(app)?;
+    #[cfg(windows)]
+    let restart_overlay =
+        MenuItemBuilder::with_id(RESTART_OVERLAY_MENU_ID, restart_overlay_label(locale))
+            .build(app)?;
     let pause = MenuItemBuilder::with_id("pause", pause_label(paused, locale)).build(app)?;
     let quit = MenuItemBuilder::with_id(
         "quit",
@@ -181,7 +199,10 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
         },
     )
     .build(app)?;
-    let menu_builder = MenuBuilder::new(app).item(&show).separator().item(&pause);
+    let menu_builder = MenuBuilder::new(app).item(&show);
+    #[cfg(windows)]
+    let menu_builder = menu_builder.item(&restart_overlay);
+    let menu_builder = menu_builder.separator().item(&pause);
     let lira = if crate::application::wake_lira::available() {
         Some(MenuItemBuilder::with_id("lira_live", lira_label(false, locale)).build(app)?)
     } else {
@@ -227,6 +248,8 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     icon.on_menu_event(menu_event);
     app.manage(TrayPresentation {
         show,
+        #[cfg(windows)]
+        restart_overlay,
         quit,
         icon,
         base,
@@ -256,6 +279,8 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
 
 fn menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     match event.id.as_ref() {
+        #[cfg(windows)]
+        RESTART_OVERLAY_MENU_ID => crate::webview_recovery::restart_overlay(app),
         "show" => {
             if let Some(window) = app.get_webview_window("settings") {
                 let _ = window.unminimize();
@@ -430,6 +455,10 @@ fn refresh_on_ui(app: &AppHandle) -> AppResult<()> {
         } else {
             "Открыть Fono"
         })?;
+    #[cfg(windows)]
+    runtime
+        .restart_overlay
+        .set_text(restart_overlay_label(appearance.locale))?;
     runtime
         .quit
         .set_text(if appearance.locale == UiLocale::En {
@@ -500,6 +529,16 @@ fn status_icon(base: &Image<'_>, status: Status) -> AppResult<Image<'static>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn overlay_restart_menu_label_follows_locale() {
+        assert_eq!(
+            restart_overlay_label(UiLocale::Ru),
+            "Перезапустить индикатор"
+        );
+        assert_eq!(restart_overlay_label(UiLocale::En), "Restart indicator");
+    }
 
     #[test]
     fn initial_tray_and_menu_follow_pause_and_real_model_readiness() {

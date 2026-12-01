@@ -25,9 +25,17 @@ impl Surface {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Trigger {
+    Refresh,
+    OverlayShown,
+    OverlayRestart,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Ticket {
     pub surface: Surface,
     pub instance: u64,
+    pub trigger: Trigger,
     sequence: u64,
 }
 
@@ -65,6 +73,10 @@ impl Policy {
     }
 
     pub fn request(&mut self, surface: Surface, instance: u64) -> Option<Ticket> {
+        self.request_for(surface, instance, Trigger::Refresh)
+    }
+
+    fn request_for(&mut self, surface: Surface, instance: u64, trigger: Trigger) -> Option<Ticket> {
         let slot = self.slot(surface);
         if self.closed || slot.instance != instance || slot.pending.is_some() {
             return None;
@@ -73,13 +85,14 @@ impl Policy {
         let ticket = Ticket {
             surface,
             instance,
+            trigger,
             sequence: self.next,
         };
         self.slot_mut(surface).pending = Some(ticket);
         Some(ticket)
     }
 
-    pub fn request_after_overlay_show_failure(&mut self) -> Option<Ticket> {
+    pub fn request_after_overlay_show(&mut self) -> Option<Ticket> {
         let instance = self.slot(Surface::Overlay).instance;
         if instance == 0 || self.closed || self.overlay_show_recovery_requested {
             return None;
@@ -87,11 +100,35 @@ impl Policy {
         // Keep this budget across replacements. The new renderer can also fail
         // when it is shown for the same recording or preview.
         self.overlay_show_recovery_requested = true;
-        self.request(Surface::Overlay, instance)
+        self.request_for(Surface::Overlay, instance, Trigger::OverlayShown)
+    }
+
+    pub fn request_overlay_restart(&mut self) -> Option<Ticket> {
+        let slot = self.slot(Surface::Overlay);
+        if self.closed
+            || slot.instance == 0
+            || slot
+                .pending
+                .is_some_and(|ticket| ticket.trigger == Trigger::OverlayRestart)
+        {
+            return None;
+        }
+        let instance = slot.instance;
+        // A manual restart overrides queued probes of this overlay only.
+        self.slot_mut(Surface::Overlay).pending = None;
+        self.overlay_show_recovery_requested = true;
+        self.request_for(Surface::Overlay, instance, Trigger::OverlayRestart)
     }
 
     pub fn overlay_hidden(&mut self) {
         self.overlay_show_recovery_requested = false;
+        let slot = self.slot_mut(Surface::Overlay);
+        if slot
+            .pending
+            .is_some_and(|ticket| ticket.trigger == Trigger::OverlayShown)
+        {
+            slot.pending = None;
+        }
     }
 
     pub fn current(&self, ticket: Ticket) -> bool {

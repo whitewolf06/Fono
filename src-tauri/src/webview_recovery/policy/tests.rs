@@ -38,18 +38,60 @@ fn replacing_a_window_invalidates_old_hooks_and_timeouts() {
 }
 
 #[test]
-fn repeated_show_failures_get_one_recovery_per_visible_interval() {
+fn visible_interval_gets_one_recovery_across_completion_and_replacement() {
     let mut policy = Policy::default();
     let first = policy.attach(Surface::Overlay);
-    let ticket = policy.request_after_overlay_show_failure().unwrap();
+    let ticket = policy.request_after_overlay_show().unwrap();
     assert_eq!(ticket.instance, first);
-    assert!(policy.request_after_overlay_show_failure().is_none());
+    assert!(policy.request_after_overlay_show().is_none());
+    policy.finish(ticket);
+    assert!(policy.request_after_overlay_show().is_none());
     policy.detach(Surface::Overlay, first);
     let replacement = policy.attach(Surface::Overlay);
-    assert!(policy.request_after_overlay_show_failure().is_none());
+    assert!(policy.request_after_overlay_show().is_none());
     policy.overlay_hidden();
-    let ticket = policy.request_after_overlay_show_failure().unwrap();
+    let ticket = policy.request_after_overlay_show().unwrap();
     assert_eq!(ticket.instance, replacement);
+}
+
+#[test]
+fn hiding_retires_the_old_show_probe_before_the_next_recording() {
+    let mut policy = Policy::default();
+    policy.attach(Surface::Overlay);
+    let old = policy.request_after_overlay_show().unwrap();
+    policy.overlay_hidden();
+    assert!(!policy.current(old));
+    let next = policy.request_after_overlay_show().unwrap();
+    policy.finish(old);
+    assert!(policy.current(next));
+}
+
+#[test]
+fn hiding_keeps_a_probe_requested_for_resume_or_explicit_reset() {
+    let mut policy = Policy::default();
+    let instance = policy.attach(Surface::Overlay);
+    let reset = policy.request(Surface::Overlay, instance).unwrap();
+    assert!(policy.request_after_overlay_show().is_none());
+    policy.overlay_hidden();
+    assert!(policy.current(reset));
+}
+
+#[test]
+fn manual_restart_supersedes_overlay_probe_and_coalesces_duplicate_requests() {
+    let mut policy = Policy::default();
+    policy.attach(Surface::Overlay);
+    let settings = policy.attach(Surface::Settings);
+    let settings_probe = policy.request(Surface::Settings, settings).unwrap();
+    let old_probe = policy.request_after_overlay_show().unwrap();
+    let restart = policy.request_overlay_restart().unwrap();
+    assert!(!policy.current(old_probe));
+    assert!(policy.current(settings_probe));
+    assert!(policy.request_overlay_restart().is_none());
+    policy.finish(old_probe);
+    policy.overlay_hidden();
+    assert!(policy.current(restart));
+    policy.finish(restart);
+    assert!(policy.request_overlay_restart().is_some());
 }
 
 #[test]

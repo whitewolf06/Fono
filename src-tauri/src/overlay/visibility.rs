@@ -33,6 +33,11 @@ fn read(app: &AppHandle) -> Snapshot {
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn requested_visible(app: &AppHandle) -> bool {
+    read(app).visible()
+}
+
 /// Fire-and-forget: callers may hold a session fence, but never wait on the UI.
 /// An old Idle request cannot hide a new recording or a newer preview.
 pub(crate) fn request(app: &AppHandle) {
@@ -83,13 +88,17 @@ async fn synchronize(
             let Some(window) = window else {
                 return Ok(());
             };
-            if !super::show_window_on_ui(&apply_app, &window, retry)? {
+            let shown = super::show_window_on_ui(&apply_app, &window, retry)?;
+            if !shown.renderer_ready {
                 if retry && read(&apply_app).visible() {
-                    crate::webview_recovery::recover_overlay_after_show_error(&apply_app);
+                    crate::webview_recovery::check_overlay_after_show(&apply_app, true);
                 }
                 return Err(AppError::Internal(
                     "could not refresh overlay renderer".into(),
                 ));
+            }
+            if shown.opening || retry {
+                crate::webview_recovery::check_overlay_after_show(&apply_app, false);
             }
             #[cfg(all(windows, debug_assertions))]
             if snapshot.phase == PipelineState::Listening {

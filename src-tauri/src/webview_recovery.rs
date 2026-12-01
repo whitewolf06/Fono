@@ -7,7 +7,7 @@ mod windows;
 #[cfg(windows)]
 use parking_lot::Mutex;
 #[cfg(windows)]
-use policy::{Policy, Surface, Ticket};
+use policy::{Policy, Surface, Ticket, Trigger};
 #[cfg(windows)]
 use std::{collections::HashMap, sync::Arc, time::Duration};
 #[cfg(windows)]
@@ -95,16 +95,16 @@ pub(crate) fn show_overlay_surface(window: &tauri::WebviewWindow, rebind: bool) 
     }
 }
 
-pub(crate) fn recover_overlay_after_show_error(app: &tauri::AppHandle) {
+pub(crate) fn check_overlay_after_show(app: &tauri::AppHandle, repair: bool) {
     #[cfg(windows)]
     if let Some(runtime) = app.try_state::<Runtime>() {
-        let ticket = runtime.policy.lock().request_after_overlay_show_failure();
+        let ticket = runtime.policy.lock().request_after_overlay_show();
         if let Some(ticket) = ticket {
-            schedule_recovery(app.clone(), ticket, runtime.policy.clone());
+            schedule_recovery(app.clone(), ticket, runtime.policy.clone(), repair);
         }
     }
     #[cfg(not(windows))]
-    let _ = app;
+    let _ = (app, repair);
 }
 
 pub(crate) fn overlay_hidden(app: &tauri::AppHandle) {
@@ -127,6 +127,58 @@ pub(crate) fn check_overlay_renderer(app: &tauri::AppHandle) {
     }
     #[cfg(not(windows))]
     let _ = app;
+}
+
+#[cfg(windows)]
+pub(crate) fn restart_overlay(app: &tauri::AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let ui_app = app.clone();
+        if app
+            .run_on_main_thread(move || {
+                if restart_overlay_on_ui(&ui_app).is_err() {
+                    tracing::warn!(
+                        event = "webview_recovery",
+                        window = "overlay",
+                        stage = "manual_restart_failed",
+                        "could not restart overlay"
+                    );
+                }
+            })
+            .is_err()
+        {
+            tracing::warn!(
+                event = "webview_recovery",
+                window = "overlay",
+                stage = "manual_restart_failed",
+                "could not dispatch overlay restart"
+            );
+        }
+    });
+}
+
+#[cfg(windows)]
+fn restart_overlay_on_ui(app: &tauri::AppHandle) -> crate::error::AppResult<()> {
+    let runtime = app.state::<Runtime>();
+    if runtime.rebuilding.active() || runtime.replacements.lock().contains_key(&Surface::Overlay) {
+        return Ok(());
+    }
+    if app.get_webview_window(Surface::Overlay.label()).is_none() {
+        if create_missing_overlay(app)?.is_some() {
+            crate::overlay::prepare_restart_preview(app);
+            crate::overlay::request_visibility(app);
+        }
+        return Ok(());
+    }
+    let activity = crate::application::updates::activity::lease()?;
+    let ticket = runtime.policy.lock().request_overlay_restart();
+    if let Some(ticket) = ticket {
+        if let Err(error) = begin_recreate(app, ticket, activity) {
+            runtime.policy.lock().finish(ticket);
+            return Err(error.into());
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn shutdown(app: &tauri::AppHandle) {
@@ -156,11 +208,17 @@ fn request(app: tauri::AppHandle, surface: Surface, instance: u64) {
     let Some(ticket) = policy.lock().request(surface, instance) else {
         return;
     };
-    schedule_recovery(app, ticket, policy);
+    schedule_recovery(app, ticket, policy, true);
 }
 
 #[cfg(windows)]
-fn schedule_recovery(app: tauri::AppHandle, ticket: Ticket, policy: Arc<Mutex<Policy>>) {
+fn schedule_recovery(
+    app: tauri::AppHandle,
+    ticket: Ticket,
+    policy: Arc<Mutex<Policy>>,
+    repair_first: bool,
+) {
+    use windows::ProbeResult;
     let surface = ticket.surface;
     let Ok(activity) = crate::application::updates::activity::lease() else {
         policy.lock().finish(ticket);
@@ -178,14 +236,17 @@ fn schedule_recovery(app: tauri::AppHandle, ticket: Ticket, policy: Arc<Mutex<Po
             stage = "probe",
             "checking WebView2 renderer"
         );
-        if windows::probe(&app, ticket, policy.clone()).await {
+        let result = windows::probe(&app, ticket, policy.clone(), repair_first).await;
+        if result != ProbeResult::Unavailable {
             policy.lock().finish(ticket);
-            tracing::info!(
-                event = "webview_recovery",
-                window = surface.label(),
-                stage = "ready",
-                "render surface refreshed with document preserved"
-            );
+            if result == ProbeResult::Ready {
+                tracing::info!(
+                    event = "webview_recovery",
+                    window = surface.label(),
+                    stage = "ready",
+                    "WebView2 renderer health check passed"
+                );
+            }
             return;
         }
         // A second chance accommodates transient stalls and frontend startup.
@@ -193,7 +254,7 @@ fn schedule_recovery(app: tauri::AppHandle, ticket: Ticket, policy: Arc<Mutex<Po
         if !policy.lock().current(ticket) {
             return;
         }
-        if windows::probe(&app, ticket, policy.clone()).await {
+        if windows::probe(&app, ticket, policy.clone(), true).await != ProbeResult::Unavailable {
             policy.lock().finish(ticket);
             return;
         }
@@ -241,6 +302,12 @@ fn begin_recreate(
         .ok_or(tauri::Error::WindowNotFound)?;
     let visible = window.is_visible()?;
     let minimized = window.is_minimized()?;
+    if ticket.trigger == Trigger::OverlayShown
+        && (!visible || minimized || !crate::overlay::requested_visible(app))
+    {
+        app.state::<Runtime>().policy.lock().finish(ticket);
+        return Ok(());
+    }
     let maximized = window.is_maximized()?;
     let size = window.inner_size()?;
     let position = window.outer_position()?;
@@ -358,6 +425,9 @@ fn complete_recreate(app: &tauri::AppHandle, surface: Surface) {
         replacement.set_size(restore.size)?;
         replacement.set_position(restore.position)?;
         if surface == Surface::Overlay {
+            if restore.ticket.trigger == Trigger::OverlayRestart {
+                crate::overlay::prepare_restart_preview(app);
+            }
             return Ok(());
         }
         if restore.maximized {

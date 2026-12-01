@@ -8,26 +8,47 @@ use webview2_com::{
     Microsoft::Web::WebView2::Win32::ICoreWebView2Controller,
 };
 use windows::Win32::{
-    Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM},
+    Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM},
     System::Power::{
         RegisterSuspendResumeNotification, UnregisterSuspendResumeNotification, HPOWERNOTIFY,
     },
     UI::{
         Shell::{DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            IsIconic, IsWindowVisible, DEVICE_NOTIFY_WINDOW_HANDLE, PBT_APMRESUMEAUTOMATIC,
-            PBT_APMRESUMECRITICAL, PBT_APMRESUMESUSPEND, WM_DISPLAYCHANGE, WM_NCDESTROY,
-            WM_POWERBROADCAST,
+            GetClientRect, IsChild, IsIconic, IsWindowVisible, DEVICE_NOTIFY_WINDOW_HANDLE,
+            PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMECRITICAL, PBT_APMRESUMESUSPEND, WM_DISPLAYCHANGE,
+            WM_NCDESTROY, WM_POWERBROADCAST,
         },
     },
 };
 
 use super::{
-    policy::{self, Policy, RenderSurface, Surface, Ticket},
+    policy::{self, Policy, RenderSurface, Surface, Ticket, Trigger},
     Runtime,
 };
 
 const SUBCLASS_ID: usize = 0x464F_4E4F;
+const MOUNT_PROBE: &str = "Boolean(document.getElementById('app')?.firstElementChild)";
+// Both dictation and selection mount an overlay-indicator. Read only structural
+// and layout properties; never return a field value, text, or a screenshot.
+const DRAWABLE_OVERLAY_PROBE: &str = r#"
+(() => {
+    if (!document.getElementById('app')?.firstElementChild) return 'not_mounted';
+    const card = document.querySelector('#app .native-overlay .overlay-indicator');
+    if (!card) return 'card_missing';
+    if (document.visibilityState === 'hidden') return 'document_hidden';
+    if (getComputedStyle(card).visibility !== 'visible') return 'card_hidden';
+    for (let node = card; node; node = node.parentElement) {
+        const style = getComputedStyle(node);
+        if (style.display === 'none' || Number(style.opacity) === 0 ||
+            style.contentVisibility === 'hidden') return 'card_hidden';
+    }
+    const rect = card.getBoundingClientRect();
+    if (!(rect.width > 0 && rect.height > 0 && rect.left < innerWidth &&
+          rect.top < innerHeight && rect.right > 0 && rect.bottom > 0)) return 'card_out_of_view';
+    return 'card_drawable';
+})()
+"#;
 
 struct Hook {
     app: AppHandle,
@@ -150,51 +171,183 @@ impl RenderSurface for Controller {
 pub(super) fn show_overlay_surface(window: &WebviewWindow, rebind: bool) -> bool {
     // This is called on Tauri's UI thread, where with_webview invokes its
     // callback inline. Never wait on the UI thread if the callback is missing.
+    let host = if rebind && window.label() == Surface::Overlay.label() {
+        window.hwnd().ok().map(|handle| handle.0 as isize)
+    } else {
+        None
+    };
     let (sender, mut receiver) = tokio::sync::oneshot::channel();
     let queued = window.with_webview(move |webview| {
         let surface = Controller(webview.controller());
-        let _ = sender.send(policy::reconcile_visible(&surface, rebind).is_ok());
+        let ready = policy::reconcile_visible(&surface, rebind).is_ok();
+        let error = host
+            .map(|handle| HWND(handle as *mut _))
+            .filter(|host| is_shown(*host))
+            .and_then(|host| overlay_geometry_error(&surface.0, host));
+        if let Some(reason) = error {
+            tracing::debug!(
+                event = "webview_recovery",
+                window = "overlay",
+                stage = "show_geometry_error",
+                reason
+            );
+        }
+        let _ = sender.send(ready && error.is_none());
     });
     queued.is_ok() && matches!(receiver.try_recv(), Ok(true))
 }
 
-pub(super) async fn probe(app: &AppHandle, ticket: Ticket, policy: Arc<Mutex<Policy>>) -> bool {
+fn is_shown(hwnd: HWND) -> bool {
+    // SAFETY: read visibility for the current probe HWND on the UI thread.
+    unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }
+}
+
+fn client_rect(hwnd: HWND) -> Option<RECT> {
+    let mut rect = RECT::default();
+    // SAFETY: the caller uses a current HWND on the UI thread.
+    unsafe { GetClientRect(hwnd, &mut rect) }.ok()?;
+    Some(rect)
+}
+
+fn overlay_geometry_error(
+    controller: &ICoreWebView2Controller,
+    host: HWND,
+) -> Option<&'static str> {
+    let mut container = Default::default();
+    let mut bounds = Default::default();
+    // SAFETY: the WebView2 controller is used only inside its owning callback.
+    if unsafe { controller.ParentWindow(&mut container) }.is_err()
+        || unsafe { controller.Bounds(&mut bounds) }.is_err()
+    {
+        return Some("controller_geometry_unavailable");
+    }
+    let container = HWND(container.0);
+    // Wry uses its own child HWND between the Tauri host and WebView2.
+    // SAFETY: both HWNDs are from the same current WebView2 window.
+    if !unsafe { IsChild(host, container).as_bool() && IsWindowVisible(container).as_bool() } {
+        return Some("controller_child_hidden");
+    }
+    let Some(host_rect) = client_rect(host) else {
+        return Some("host_geometry_unavailable");
+    };
+    let controller_rect = RECT {
+        left: bounds.left,
+        top: bounds.top,
+        right: bounds.right,
+        bottom: bounds.bottom,
+    };
+    if host_rect.right <= host_rect.left
+        || host_rect.bottom <= host_rect.top
+        || client_rect(container) != Some(host_rect)
+        || controller_rect != host_rect
+    {
+        return Some("controller_bounds_mismatch");
+    }
+    None
+}
+
+fn dom_probe_error(result: &str, overlay_shown: bool) -> Option<&'static str> {
+    let reason = match result {
+        "true" if !overlay_shown => return None,
+        "\"card_drawable\"" => return None,
+        "\"card_missing\"" => "card_missing",
+        "\"document_hidden\"" => "document_hidden",
+        "\"card_hidden\"" => "card_hidden",
+        "\"card_out_of_view\"" => "card_out_of_view",
+        _ => return Some("document_unavailable"),
+    };
+    // If the overlay hid during this async probe, only mounting matters.
+    overlay_shown.then_some(reason)
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum ProbeResult {
+    Ready,
+    Unavailable,
+    Obsolete,
+}
+
+pub(super) async fn probe(
+    app: &AppHandle,
+    ticket: Ticket,
+    policy: Arc<Mutex<Policy>>,
+    repair: bool,
+) -> ProbeResult {
     let Some(window) = app.get_webview_window(ticket.surface.label()) else {
-        return false;
+        return ProbeResult::Obsolete;
     };
     let hwnd = window.hwnd().ok().map(|handle| handle.0 as isize);
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let queued = window.with_webview(move |webview| {
         if !policy.lock().current(ticket) {
+            let _ = sender.send(ProbeResult::Obsolete);
             return;
         }
         let controller = webview.controller();
         let surface = Controller(controller.clone());
-        let overlay_shown = ticket.surface == Surface::Overlay
-            && hwnd.is_some_and(|handle| {
-                let hwnd = HWND(handle as *mut _);
-                // SAFETY: read visibility from this probe's current HWND on the UI thread.
-                unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }
-            });
-        let surface_ready = if overlay_shown && !surface.visible().unwrap_or(false) {
-            policy::show(&surface)
-        } else {
-            policy::refresh(&surface)
+        let shown_overlay = hwnd
+            .filter(|_| ticket.surface == Surface::Overlay)
+            .filter(|handle| is_shown(HWND(*handle as *mut _)));
+        if ticket.trigger == Trigger::OverlayShown && shown_overlay.is_none() {
+            let _ = sender.send(ProbeResult::Obsolete);
+            return;
         }
-        .is_ok();
+        let surface_ready = if !repair {
+            surface.visible().unwrap_or(false)
+        } else if shown_overlay.is_some() {
+            // Do not toggle the controller off just before reading the page's
+            // visibility. A normal show/reset has already attempted the rebind.
+            policy::show(&surface).is_ok()
+        } else {
+            policy::refresh(&surface).is_ok()
+        };
         if !surface_ready {
             tracing::warn!(
                 event = "webview_recovery",
                 window = ticket.surface.label(),
                 stage = "surface_error",
-                "could not refresh WebView2 surface"
+                "WebView2 surface is not ready"
             );
         }
-        // Reads only whether Fono mounted. No text, form values or URL is read.
-        let script =
-            CoTaskMemPWSTR::from("Boolean(document.getElementById('app')?.firstElementChild)");
+        let geometry_error = shown_overlay
+            .and_then(|handle| overlay_geometry_error(&controller, HWND(handle as *mut _)));
+        let script = CoTaskMemPWSTR::from(if shown_overlay.is_some() {
+            DRAWABLE_OVERLAY_PROBE
+        } else {
+            MOUNT_PROBE
+        });
         let handler = ExecuteScriptCompletedHandler::create(Box::new(move |status, result| {
-            let _ = sender.send(surface_ready && status.is_ok() && result == "true");
+            if !policy.lock().current(ticket) {
+                let _ = sender.send(ProbeResult::Obsolete);
+                return Ok(());
+            }
+            let still_shown = shown_overlay.is_some_and(|handle| is_shown(HWND(handle as *mut _)));
+            if ticket.trigger == Trigger::OverlayShown && !still_shown {
+                let _ = sender.send(ProbeResult::Obsolete);
+                return Ok(());
+            }
+            let error = if status.is_err() {
+                Some("script_failed")
+            } else {
+                geometry_error
+                    .filter(|_| still_shown)
+                    .or_else(|| dom_probe_error(&result, still_shown))
+            };
+            if let Some(reason) = error {
+                tracing::warn!(
+                    event = "webview_recovery",
+                    window = ticket.surface.label(),
+                    stage = "renderer_health_error",
+                    reason,
+                    "WebView2 did not pass the renderer health check"
+                );
+            }
+            let result = if surface_ready && error.is_none() {
+                ProbeResult::Ready
+            } else {
+                ProbeResult::Unavailable
+            };
+            let _ = sender.send(result);
             Ok(())
         }));
         // SAFETY: controller, script and callback are created/used on the UI thread.
@@ -212,11 +365,13 @@ pub(super) async fn probe(app: &AppHandle, ticket: Ticket, policy: Arc<Mutex<Pol
             );
         }
     });
-    queued.is_ok()
-        && matches!(
-            tokio::time::timeout(Duration::from_secs(8), receiver).await,
-            Ok(Ok(true))
-        )
+    if queued.is_err() {
+        return ProbeResult::Unavailable;
+    }
+    match tokio::time::timeout(Duration::from_secs(8), receiver).await {
+        Ok(Ok(result)) => result,
+        _ => ProbeResult::Unavailable,
+    }
 }
 
 #[cfg(test)]
@@ -242,5 +397,26 @@ mod tests {
             PBT_APMPOWERSTATUSCHANGE as usize
         ));
         assert!(!is_resume(WM_SIZE, 0));
+    }
+
+    #[test]
+    fn mounted_document_is_not_enough_for_a_shown_overlay() {
+        assert_eq!(dom_probe_error("true", true), Some("document_unavailable"));
+        for reason in [
+            "card_missing",
+            "document_hidden",
+            "card_hidden",
+            "card_out_of_view",
+        ] {
+            let result = format!("\"{reason}\"");
+            assert_eq!(dom_probe_error(&result, true), Some(reason));
+            assert_eq!(dom_probe_error(&result, false), None);
+        }
+        assert_eq!(dom_probe_error("\"card_drawable\"", true), None);
+        assert_eq!(dom_probe_error("true", false), None);
+        assert_eq!(
+            dom_probe_error("\"not_mounted\"", false),
+            Some("document_unavailable")
+        );
     }
 }

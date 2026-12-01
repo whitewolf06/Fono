@@ -17,6 +17,8 @@ mod visibility;
 mod window_layout;
 
 pub(crate) use visibility::request as request_visibility;
+#[cfg(windows)]
+pub(crate) use visibility::requested_visible;
 
 #[derive(Clone, Copy, Serialize)]
 pub struct OverlayPreview {
@@ -127,23 +129,10 @@ async fn show_preview_ticket(
         if !preview_ticket_current(&runtime, ticket) {
             return Ok(());
         }
-        let (overlay_scale, overlay_opacity, overlay_mini_mode) = appearance.unwrap_or_else(|| {
-            let settings = ui_app.state::<AppState>().settings();
-            (
-                settings.overlay_scale,
-                settings.overlay_opacity,
-                settings.overlay_mini_mode,
-            )
-        });
-        let preview = OverlayPreview {
-            id: ticket,
-            overlay_scale,
-            overlay_opacity,
-            overlay_mini_mode,
-        };
+        let preview = preview_appearance(&ui_app, ticket, appearance);
         *runtime.preview.lock() = Some(preview);
-        let renderer_ready = match show_window_on_ui(&ui_app, &window, recover_renderer) {
-            Ok(renderer_ready) => renderer_ready,
+        let shown = match show_window_on_ui(&ui_app, &window, recover_renderer) {
+            Ok(shown) => shown,
             Err(error) => {
                 *runtime.preview.lock() = None;
                 let _ = ui_app.emit("overlay-preview", Option::<OverlayPreview>::None);
@@ -154,13 +143,51 @@ async fn show_preview_ticket(
         arm_preview_expiry(ui_app.clone(), ticket);
         if recover_renderer {
             crate::webview_recovery::check_overlay_renderer(&ui_app);
-        } else if !renderer_ready {
-            crate::webview_recovery::recover_overlay_after_show_error(&ui_app);
+        } else if !shown.renderer_ready {
+            crate::webview_recovery::check_overlay_after_show(&ui_app, true);
         }
         ui_app.emit("overlay-preview", Some(preview))?;
         Ok(())
     })
     .await
+}
+
+fn preview_appearance(
+    app: &AppHandle,
+    id: u64,
+    appearance: Option<(f32, f32, bool)>,
+) -> OverlayPreview {
+    let (overlay_scale, overlay_opacity, overlay_mini_mode) = appearance.unwrap_or_else(|| {
+        let settings = app.state::<AppState>().settings();
+        (
+            settings.overlay_scale,
+            settings.overlay_opacity,
+            settings.overlay_mini_mode,
+        )
+    });
+    OverlayPreview {
+        id,
+        overlay_scale,
+        overlay_opacity,
+        overlay_mini_mode,
+    }
+}
+
+/// Runs when the replacement has taken ownership. An existing recording,
+/// pending result or preview already provides its own visible feedback.
+#[cfg(windows)]
+pub(crate) fn prepare_restart_preview(app: &AppHandle) {
+    if requested_visible(app)
+        || app.state::<crate::pipeline::Pipeline>().state() != crate::types::PipelineState::Idle
+    {
+        return;
+    }
+    let runtime = app.state::<OverlayRuntime>();
+    let id = reserve_preview(&runtime);
+    let preview = preview_appearance(app, id, None);
+    *runtime.preview.lock() = Some(preview);
+    arm_preview_expiry(app.clone(), id);
+    let _ = app.emit("overlay-preview", Some(preview));
 }
 
 fn arm_preview_expiry(app: AppHandle, id: u64) {
@@ -233,12 +260,17 @@ pub fn restore_position(app: &AppHandle, _settings: &Settings) -> AppResult<()> 
     Ok(())
 }
 
+struct ShownOverlay {
+    opening: bool,
+    renderer_ready: bool,
+}
+
 /// Called only inside dispatch::run's main-thread callback.
 fn show_window_on_ui(
     app: &AppHandle,
     window: &WebviewWindow,
     rebind_renderer: bool,
-) -> AppResult<bool> {
+) -> AppResult<ShownOverlay> {
     let minimized = window.is_minimized().unwrap_or(false);
     let opening = minimized || !window.is_visible().unwrap_or(false);
     show_with_available_layout(window_layout::apply(app, window), || {
@@ -253,10 +285,12 @@ fn show_window_on_ui(
         }
         Ok(())
     })?;
-    Ok(crate::webview_recovery::show_overlay_surface(
-        window,
-        opening || rebind_renderer,
-    ))
+    let renderer_ready =
+        crate::webview_recovery::show_overlay_surface(window, opening || rebind_renderer);
+    Ok(ShownOverlay {
+        opening,
+        renderer_ready,
+    })
 }
 
 fn preview_window_on_ui(app: &AppHandle) -> AppResult<WebviewWindow> {
