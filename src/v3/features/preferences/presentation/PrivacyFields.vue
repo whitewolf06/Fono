@@ -12,7 +12,6 @@ import SelectField from "../../../shared/presentation/SelectField.vue";
 import { useWorkspace } from "../../../shared/application/workspace";
 import { useInteraction } from "../../../shared/application/interaction";
 import SettingsDisclosure from "../../../shared/presentation/SettingsDisclosure.vue";
-import TrainerAiFields from "./TrainerAiFields.vue";
 const draft = defineModel<Preferences>({ required: true });
 const workspace = useWorkspace();
 const { run, busy, error } = useFeedback();
@@ -124,6 +123,11 @@ async function clearApplications() {
       :label="$t('ui.b0f0680621')"
       :description="$t('ui.66ed3f363c')"
     />
+    <RouterLink
+      class="text-link"
+      to="/settings/connections?field=trainer-ai-tools"
+      >{{ $t("settings.trainer") }}</RouterLink
+    >
     <SettingsDisclosure id="privacy-advanced">
       <SelectField
         id="retentionDays"
@@ -167,9 +171,6 @@ async function clearApplications() {
               ]),
         ]"
       />
-      <SettingsDisclosure id="trainer-ai-tools" :title="$t('settings.trainer')">
-        <TrainerAiFields v-model="draft" />
-      </SettingsDisclosure>
     </SettingsDisclosure>
     <div v-if="workspace.native" class="notice">{{ $t("ui.fc1db948b8") }}</div>
     <div v-else class="notice">{{ $t("ui.9150c873d8") }}</div>

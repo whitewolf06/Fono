@@ -19,11 +19,13 @@ const trainerProfile = computed(() =>
   <div class="form-stack">
     <h3>{{ $t("ui.e8e4705211") }}</h3>
     <PreferenceToggle
+      id="trainerAiEnabled"
       name="trainerAiEnabled"
       :label="$t('ui.bff298841f')"
       :description="$t('ui.87950292a3')"
     />
     <SelectField
+      id="trainerProfile"
       v-model="draft.trainerProfile"
       :label="$t('ui.e4a4dc57f1')"
       :options="profiles"
@@ -35,6 +37,7 @@ const trainerProfile = computed(() =>
       :profile="draft.trainerProfile"
     />
     <SelectField
+      id="trainerScope"
       v-model="draft.trainerScope"
       :label="$t('ui.9350ccca5d')"
       :options="[
@@ -60,6 +63,7 @@ const trainerProfile = computed(() =>
     />
     <PreferenceToggle
       v-if="trainerProfile?.location === 'cloud'"
+      id="cloudConsent"
       name="cloudConsent"
       :label="$t('ui.cdcc8b7c48')"
       :description="$t('ui.5544981ee8')"

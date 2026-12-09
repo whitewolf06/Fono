@@ -1,7 +1,7 @@
 # Сборка и поставка Fono
 
-Последний опубликованный выпуск —
-[0.9.1](https://github.com/whitewolf06/Fono/releases/tag/v0.9.1).
+Последний опубликованный выпуск доступен в
+[GitHub Releases](https://github.com/whitewolf06/Fono/releases/latest).
 Версия исходников может быть выше: изменение документации или patch-коммит
 не создаёт новый публичный выпуск.
 

@@ -8,20 +8,15 @@ import { useWorkspace } from "../../../shared/application/workspace";
 import { useFeedback } from "../../../shared/application/feedback";
 import SelectField from "../../../shared/presentation/SelectField.vue";
 import PreferenceToggle from "./PreferenceToggle.vue";
-import ProfileManager from "./ProfileManager.vue";
-import LlmModelField from "./LlmModelField.vue";
+import ProcessingConnectionFields from "./ProcessingConnectionFields.vue";
 import ProcessingPrompts from "./ProcessingPrompts.vue";
 import SettingsDisclosure from "../../../shared/presentation/SettingsDisclosure.vue";
-import { focusField } from "../../../shared/infrastructure/focus";
 import { translationOptions } from "../../../shared/domain/processing";
 defineProps<{ advanced?: boolean }>();
 const draft = defineModel<Preferences>({ required: true });
 const workspace = useWorkspace();
 const { busy, run, error } = useFeedback();
 const result = ref("");
-const profiles = computed(() =>
-  workspace.state.profiles.map((p) => ({ value: p.id, label: p.name })),
-);
 const selectedProfile = computed(() =>
   workspace.state.profiles.find((p) => p.id === draft.value.profile),
 );
@@ -60,24 +55,14 @@ const connectionIncomplete = computed(
       role="status"
     >
       <p>{{ $t("settings.incompleteProcessing") }}</p>
-      <WlButton
-        v-if="advanced"
-        size="sm"
-        @click="focusField('connection-tools')"
-        >{{ $t("settings.configureConnection") }}</WlButton
-      >
     </div>
-    <SelectField
-      id="profile"
-      v-model="draft.profile"
-      :label="$t('ui.c5dc7ac1f2')"
-      :options="profiles"
-    />
-    <LlmModelField
-      v-model="draft.processingModel"
-      :label="$t('ui.c967a64fc4')"
-      :profile="draft.profile"
-    />
+    <ProcessingConnectionFields v-model="draft" />
+    <RouterLink
+      v-if="advanced"
+      class="text-link"
+      to="/settings/connections?field=connection-tools"
+      >{{ $t("settings.connections") }}</RouterLink
+    >
     <SelectField
       id="processingTrigger"
       v-model="draft.processingTrigger"
@@ -200,16 +185,12 @@ const connectionIncomplete = computed(
           >{{ $t("ui.93275ac8c5") }}</WlButton
         >
       </SettingsDisclosure>
-      <template v-if="advanced">
-        <SettingsDisclosure id="prompt-tools" :title="$t('settings.prompts')"
-          ><ProcessingPrompts v-model="draft"
-        /></SettingsDisclosure>
-        <SettingsDisclosure
-          id="connection-tools"
-          :title="$t('settings.connections')"
-          ><ProfileManager
-        /></SettingsDisclosure>
-      </template>
+      <SettingsDisclosure
+        v-if="advanced"
+        id="prompt-tools"
+        :title="$t('settings.prompts')"
+        ><ProcessingPrompts v-model="draft"
+      /></SettingsDisclosure>
     </SettingsDisclosure>
   </div>
 </template>

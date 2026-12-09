@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use chrono::{Duration, Utc};
 
 use crate::types::{
-    AiMode, DictationAnalysisStatus, DictationHistoryEntry, DictationProcessingMetadata,
+    AiMode, DictationAnalysisStatus, DictationHistoryEntry, DictationProcessingMetadata, Settings,
     SpeechSessionAnalysis,
 };
 
@@ -43,7 +43,9 @@ fn vad_summary_is_erased_durably_on_exclusion_and_analytics_opt_out() {
         },
     ));
     repository.append(entry.clone(), true, 30).unwrap();
-    repository.set_analytics_included("entry", false).unwrap();
+    repository
+        .set_analytics_included("entry", false, &Settings::default())
+        .unwrap();
     assert!(directory.repository().list(true, 30).unwrap()[0]
         .metadata
         .as_ref()
@@ -236,6 +238,91 @@ impl TestDirectory {
 impl Drop for TestDirectory {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn manual_inclusion_requeues_retained_originals_without_automatic_llm() {
+    let settings = Settings {
+        history_enabled: true,
+        analytics_enabled: true,
+        speech_trainer_enabled: true,
+        analytics_retention_days: 90,
+        ..Default::default()
+    };
+    for (status, included) in [
+        (DictationAnalysisStatus::Disabled, false),
+        (DictationAnalysisStatus::Failed, true),
+        (DictationAnalysisStatus::Ready, true),
+    ] {
+        let directory = TestDirectory::new();
+        let repository = directory.repository();
+        repository.maintain(&settings).unwrap();
+        let mut entry = entry_with_analytics(Utc::now() - Duration::days(9));
+        entry.analytics_included = included;
+        entry.analysis_status = status;
+        entry.recommendation_status = DictationAnalysisStatus::Pending;
+        assert!(entry.analysis.is_none());
+        repository.append(entry, true, 90).unwrap();
+        assert!(repository.pending_analysis_ids().unwrap().is_empty());
+
+        assert!(repository
+            .set_analytics_included("entry", true, &settings)
+            .unwrap());
+        let reopened = directory.repository();
+        reopened.maintain(&settings).unwrap();
+        assert_eq!(reopened.pending_analysis_ids().unwrap(), ["entry"]);
+        let original = reopened.pending_analysis_input("entry").unwrap().unwrap();
+        assert_eq!(original, "original text");
+        assert!(reopened
+            .complete_analysis(
+                "entry",
+                crate::speech_metrics::analyze_russian_speech(&original)
+            )
+            .unwrap());
+        let row = &reopened.list(true, 90).unwrap()[0];
+        assert_eq!(row.analysis_status, DictationAnalysisStatus::Ready);
+        assert_eq!(row.recommendation_status, DictationAnalysisStatus::Disabled);
+        assert!(reopened
+            .recommendation_input("entry", &settings)
+            .unwrap()
+            .is_none());
+    }
+}
+
+#[test]
+fn manual_inclusion_rejects_missing_original_expiry_and_disabled_analytics() {
+    let settings = Settings {
+        history_enabled: true,
+        analytics_enabled: true,
+        speech_trainer_enabled: true,
+        analytics_retention_days: 30,
+        ..Default::default()
+    };
+    for (days, original, analytics_enabled) in [
+        (1, None, true),
+        (1, Some(" \n"), true),
+        (30, Some("original text"), true),
+        (1, Some("original text"), false),
+    ] {
+        let directory = TestDirectory::new();
+        let repository = directory.repository();
+        repository.maintain(&settings).unwrap();
+        let mut entry = entry_with_analytics(Utc::now() - Duration::days(days));
+        entry.analytics_included = false;
+        entry.original_text = original.map(str::to_owned);
+        repository.append(entry, true, 30).unwrap();
+        let current = Settings {
+            analytics_enabled,
+            ..settings.clone()
+        };
+
+        let error = repository
+            .set_analytics_included("entry", true, &current)
+            .expect_err("manual inclusion needs a retained original and enabled analytics");
+        assert_eq!(error.user_message(), "Диктовка недоступна для анализа");
+        assert!(repository.pending_analysis_ids().unwrap().is_empty());
+        assert!(!directory.repository().list(true, 30).unwrap()[0].analytics_included);
     }
 }
 
@@ -584,7 +671,7 @@ impl PrivacyMutation {
         match self {
             Self::Delete => repository.delete("entry"),
             Self::Exclude => repository
-                .set_analytics_included("entry", false)
+                .set_analytics_included("entry", false, &Settings::default())
                 .map(|found| {
                     assert!(found);
                 }),

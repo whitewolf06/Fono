@@ -29,6 +29,7 @@ import PretranscriptionField from "./PretranscriptionField.vue";
 import ModelManager from "./ModelManager.vue";
 import ActivationFields from "./ActivationFields.vue";
 import ProcessingFields from "./ProcessingFields.vue";
+import ConnectionsFields from "./ConnectionsFields.vue";
 import OverlayFields from "./OverlayFields.vue";
 import PrivacyFields from "./PrivacyFields.vue";
 import DiagnosticsPanel from "./DiagnosticsPanel.vue";
@@ -271,6 +272,10 @@ async function navigateResult(item: (typeof searchIndex)[number]) {
           v-else-if="section === 'processing'"
           v-model="draft"
           advanced
+        />
+        <ConnectionsFields
+          v-else-if="section === 'connections'"
+          v-model="draft"
         />
         <OverlayFields v-else-if="section === 'overlay'" v-model="draft" />
         <PrivacyFields v-else-if="section === 'privacy'" v-model="draft" />

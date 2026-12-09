@@ -6,6 +6,8 @@ import { renderToString } from "vue/server-renderer";
 
 let server,
   historyMetadataFromNative,
+  historyFromNative,
+  historyTrainerStatus,
   dictationFacts,
   dictationStages,
   durationLabel,
@@ -19,12 +21,72 @@ before(async () => {
   ({ historyMetadataFromNative } = await server.ssrLoadModule(
     "/src/v3/shared/infrastructure/native/historyMetadata.ts",
   ));
+  ({ historyFromNative } = await server.ssrLoadModule(
+    "/src/v3/shared/infrastructure/native/mapping.ts",
+  ));
+  ({ historyTrainerStatus } = await server.ssrLoadModule(
+    "/src/v3/features/history/application/history.ts",
+  ));
   ({ dictationFacts, dictationStages, durationLabel, exactDateLabel } =
     await server.ssrLoadModule(
       "/src/v3/features/history/application/statistics.ts",
     ));
 });
 after(async () => await server?.close());
+
+test("stored dictations distinguish missing analysis from queued and ready work", () => {
+  const preferences = {
+    historyEnabled: true,
+    historyRetentionDays: 30,
+    analyticsConsent: true,
+    trainerEnabled: true,
+    retentionDays: 90,
+  };
+  const now = Date.parse("2026-12-09T14:00:00Z");
+  const raw = {
+    id: "history-fixture",
+    text: "Результат",
+    original_text: "Исходный текст",
+    created_at: "2026-12-01T12:00:00Z",
+  };
+  const status = (overrides, settings = preferences) =>
+    historyTrainerStatus(
+      historyFromNative({ ...raw, ...overrides }),
+      settings,
+      now,
+    );
+  assert.equal(status({ analysis_status: "disabled" }), "notAnalyzed");
+  assert.equal(status({ analysis_status: "ready" }), "notAnalyzed");
+  assert.equal(status({ analysis_status: "pending" }), "pending");
+  assert.equal(status({ analysis_status: "failed" }), "failed");
+  assert.equal(status({ analysis_status: "expired" }), "unavailable");
+  assert.equal(
+    status({
+      analysis_status: "ready",
+      analysis: {
+        filler_count: 0,
+        repetition_count: 0,
+        self_correction_count: 0,
+        unfinished_count: 0,
+        findings: [],
+      },
+    }),
+    "ready",
+  );
+  assert.equal(status({ analytics_included: false }), "excluded");
+  assert.equal(status({ original_text: " \n " }), "unavailable");
+  assert.equal(status({ created_at: "2026-11-09T14:00:00Z" }), "unavailable");
+  assert.equal(
+    status({}, { ...preferences, trainerEnabled: false }),
+    "settingsRequired",
+  );
+  const unlimitedAnalytics = { ...preferences, retentionDays: 0 };
+  assert.equal(status({}, unlimitedAnalytics), "notAnalyzed");
+  assert.equal(
+    status({ created_at: "2026-11-09T14:00:00Z" }, unlimitedAnalytics),
+    "unavailable",
+  );
+});
 
 test("stored backend is actual CPU even when CUDA was requested; duration is independent of analytics", () => {
   const metadata = historyMetadataFromNative({

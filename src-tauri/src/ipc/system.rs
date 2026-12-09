@@ -53,17 +53,16 @@ pub async fn set_dictation_history_entry_analytics_included(
     included: bool,
 ) -> AppResult<bool> {
     super::blocking::run(move || {
-        let found = crate::history::for_app(&app).set_analytics_included(&id, included)?;
+        let state = app.state::<AppState>();
+        let settings = state.settings.lock();
+        let found =
+            crate::history::for_app(&app).set_analytics_included(&id, included, &settings)?;
+        drop(settings);
         if !found {
             return Ok(false);
         }
 
-        let settings = app.state::<AppState>().settings();
-        if included
-            && settings.analytics_enabled
-            && settings.speech_trainer_enabled
-            && settings.history_enabled
-        {
+        if included {
             app.state::<crate::application::speech_analysis_queue::SpeechAnalysisQueue>()
                 .enqueue(id.clone());
         }

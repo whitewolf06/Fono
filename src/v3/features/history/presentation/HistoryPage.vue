@@ -9,7 +9,12 @@ import { WlInput, WlButton } from "@whitelife-core/ui-kit";
 import { useWorkspace } from "../../../shared/application/workspace";
 import { useInteraction } from "../../../shared/application/interaction";
 import { useFeedback } from "../../../shared/application/feedback";
-import { filterHistory, groupHistory, timeLabel } from "../application/history";
+import {
+  filterHistory,
+  groupHistory,
+  historyTrainerStatus,
+  timeLabel,
+} from "../application/history";
 import { exactDateLabel, recordingLabel } from "../application/statistics";
 import HistoryStatistics from "./HistoryStatistics.vue";
 import HistoryRewritePanel from "./HistoryRewritePanel.vue";
@@ -48,6 +53,15 @@ const filtered = computed(() =>
 const groups = computed(() => groupHistory(filtered.value));
 const selected = computed(() =>
   filtered.value.find((e) => e.id === selectedId.value),
+);
+const trainerStatus = computed(() =>
+  selected.value
+    ? historyTrainerStatus(selected.value, workspace.state.preferences)
+    : "unavailable",
+);
+const canAnalyze = computed(
+  () =>
+    trainerStatus.value === "notAnalyzed" || trainerStatus.value === "failed",
 );
 watch(filtered, (entries) => {
   if (!entries.some((e) => e.id === selectedId.value))
@@ -97,13 +111,14 @@ async function clear() {
   )
     await run(() => workspace.history.clear());
 }
-async function toggleIncluded() {
+async function setIncluded(included: boolean) {
   const entry = selected.value;
   if (!entry || busy.value) return;
-  const included = entry.analyticsIncluded === false;
+  if (included && trainerStatus.value !== "excluded" && !canAnalyze.value)
+    return;
   await run(
     () => workspace.history.setIncluded(entry.id, included),
-    included ? uiMessage("ui.e99020539a") : uiMessage("ui.0409cba3fd"),
+    included ? undefined : uiMessage("ui.0409cba3fd"),
   );
 }
 </script>
@@ -246,12 +261,8 @@ async function toggleIncluded() {
         </div>
         <p v-if="!selected.original" class="muted">{{ $t("ui.227ae563c2") }}</p>
         <div class="reading-text" tabindex="0">{{ text }}</div>
-        <p class="muted history-analytics-state">
-          {{
-            selected.analyticsIncluded === false
-              ? $t("ui.5135baf5a3")
-              : $t("ui.fc61757a40")
-          }}
+        <p class="muted history-analytics-state" role="status">
+          {{ $t(`trainerHistory.${trainerStatus}`) }}
         </p>
         <div class="actions">
           <WlButton
@@ -263,12 +274,29 @@ async function toggleIncluded() {
           ><WlButton
             size="sm"
             variant="ghost"
-            :disabled="busy"
-            @click="toggleIncluded"
+            :disabled="
+              busy ||
+              (selected.analyticsIncluded === false &&
+                trainerStatus !== 'excluded')
+            "
+            @click="setIncluded(selected.analyticsIncluded === false)"
             >{{
               selected.analyticsIncluded === false
                 ? $t("ui.3234cf8f16")
                 : $t("ui.dc7e313c2e")
+            }}</WlButton
+          ><WlButton
+            v-if="canAnalyze"
+            size="sm"
+            variant="ghost"
+            :disabled="busy"
+            @click="setIncluded(true)"
+            >{{
+              $t(
+                trainerStatus === "failed"
+                  ? "trainerHistory.retry"
+                  : "trainerHistory.analyze",
+              )
             }}</WlButton
           ><WlButton
             size="sm"

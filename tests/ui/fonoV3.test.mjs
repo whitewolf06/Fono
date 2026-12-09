@@ -34,6 +34,53 @@ after(async () => {
   delete globalThis.localStorage;
 });
 
+test("history shows local analysis states and only offers retry for eligible dictations", async () => {
+  const { default: HistoryPage } = await server.ssrLoadModule(
+    "/src/v3/features/history/presentation/HistoryPage.vue",
+  );
+  const { workspaceKey } = await server.ssrLoadModule(
+    "/src/v3/shared/application/workspace.ts",
+  );
+  const { interactionKey, createInteraction } = await server.ssrLoadModule(
+    "/src/v3/shared/application/interaction.ts",
+  );
+  Object.assign(workspace.state.preferences, {
+    historyEnabled: true,
+    analyticsConsent: true,
+    trainerEnabled: true,
+  });
+  const entry = workspace.state.history[0];
+  entry.analysisStatus = "failed";
+  entry.analysisReady = false;
+
+  const render = () => {
+    const app = createSSRApp({ render: () => h(HistoryPage) });
+    app.use(WlConfig).use(WlToastService);
+    app.component("RouterLink", { render: () => null });
+    app.provide(workspaceKey, workspace);
+    app.provide(interactionKey, createInteraction());
+    return renderToString(app);
+  };
+  assert.match(await render(), /Повторить анализ/);
+  await workspace.history.setIncluded(entry.id, true);
+  assert.match(await render(), /Локальный анализ готов/);
+
+  entry.analysisStatus = "pending";
+  entry.analysisReady = false;
+  const pending = await render();
+  assert.match(pending, /Диктовка ожидает локального анализа/);
+  assert.doesNotMatch(pending, /Повторить анализ|Разобрать диктовку/);
+
+  delete entry.original;
+  const unavailable = await render();
+  assert.match(unavailable, /Диктовка недоступна для анализа/);
+  assert.doesNotMatch(unavailable, /Повторить анализ|Разобрать диктовку/);
+  await assert.rejects(
+    workspace.history.setIncluded(entry.id, true),
+    /Диктовка недоступна для анализа/,
+  );
+});
+
 test("trigger conflicts compare modifier order and keep an inactive shortcut out of the way", async () => {
   const { triggerConflict } = await server.ssrLoadModule(
     "/src/v3/shared/domain/triggers.ts",

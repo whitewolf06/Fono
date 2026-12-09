@@ -93,12 +93,57 @@ fn period_recommendation_requires_actionable_priorities() {
     assert_eq!(result.priorities.len(), 1);
 }
 
+#[test]
+fn deepseek_period_json_requests_disable_thinking_and_enable_json_mode() {
+    for url in ["https://api.deepseek.com", "https://api.deepseek.com/v1"] {
+        let client = LlmClient::new(url, None, None);
+        let body = serde_json::to_value(client.chat_request(
+            "deepseek-flash",
+            PERIOD_SPEECH_SYSTEM_PROMPT,
+            r#"{"period":{"days":90}}"#,
+            1400,
+            ChatOutput::Json,
+        ))
+        .unwrap();
+        assert_eq!(body["model"], "deepseek-flash");
+        assert_eq!(body["thinking"], serde_json::json!({"type":"disabled"}));
+        assert_eq!(
+            body["response_format"],
+            serde_json::json!({"type":"json_object"})
+        );
+        assert_eq!(body["max_tokens"], 1400);
+        assert_eq!(body["stream"], false);
+    }
+}
+
+#[test]
+fn text_and_non_deepseek_json_requests_omit_deepseek_options() {
+    for (url, output) in [
+        ("https://api.deepseek.com", ChatOutput::Text),
+        ("http://127.0.0.1:1234/v1", ChatOutput::Json),
+        ("https://api.deepseek.com.example.test/v1", ChatOutput::Json),
+    ] {
+        let client = LlmClient::new(url, None, None);
+        let body = serde_json::to_value(client.chat_request(
+            "deepseek-flash",
+            "fixture system",
+            "fixture input",
+            1400,
+            output,
+        ))
+        .unwrap();
+        assert!(body.get("thinking").is_none(), "{url}");
+        assert!(body.get("response_format").is_none(), "{url}");
+    }
+}
+
 fn response_with(content: &str) -> ChatResponse {
     ChatResponse {
         choices: vec![ChatChoice {
             message: ChatChoiceMessage {
-                content: content.to_string(),
+                content: Some(content.to_string()),
             },
+            finish_reason: None,
         }],
     }
 }
@@ -180,6 +225,41 @@ fn run_async<T>(future: impl std::future::Future<Output = T>) -> T {
         .build()
         .expect("create test runtime")
         .block_on(future)
+}
+
+fn analyze_period_with_completion(
+    finish_reason: &str,
+    content: Option<&str>,
+) -> AppResult<SpeechPeriodRecommendation> {
+    let body = serde_json::json!({"choices":[{
+        "finish_reason": finish_reason,
+        "message": {"content": content, "reasoning_content": "synthetic reasoning"}
+    }]});
+    let base_url = test_server(
+        "200 OK",
+        "application/json",
+        serde_json::to_vec(&body).unwrap(),
+    );
+    let client = LlmClient::new(base_url, Some("fixture-model".into()), None);
+    run_async(client.analyze_speech_period(r#"{"period":{"days":90}}"#))
+}
+
+#[test]
+fn period_completion_length_reports_an_incomplete_report() {
+    for content in [None, Some(""), Some(r#"{"summary":"итог","priorities":["#)] {
+        let error = analyze_period_with_completion("length", content)
+            .expect_err("length means the completion was cut off");
+        assert_eq!(error.user_message(), "ИИ вернул неполный отчёт за период");
+    }
+}
+
+#[test]
+fn period_completion_stop_without_content_reports_an_empty_report() {
+    for content in [None, Some(" \n ")] {
+        let error = analyze_period_with_completion("stop", content)
+            .expect_err("a completion without final content must fail");
+        assert_eq!(error.user_message(), "ИИ вернул пустой отчёт за период");
+    }
 }
 
 #[test]

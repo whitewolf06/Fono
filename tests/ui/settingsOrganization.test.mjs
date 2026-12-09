@@ -296,14 +296,42 @@ async function renderSection(
   }
 }
 
-test("all seven sections start with Advanced closed and preserve saved preferences", async () => {
+test("settings sections with advanced controls start with Advanced closed", async () => {
   for (const { id } of catalog.sections) {
+    if (id === "connections") continue;
     const html = await renderSection(id);
     const tag = html.match(
       new RegExp(`<details\\b[^>]*id="${id}-advanced"[^>]*>`),
     );
     assert.ok(tag, `${id} must retain an Advanced section`);
     assert.doesNotMatch(tag[0], /\sopen(?:[\s=>])/);
+  }
+});
+
+test("Connections is in Settings navigation and shows its editors without an Advanced disclosure", async () => {
+  const general = await renderSection("general");
+  const link = general.match(
+    /<a\b[^>]*href="\/settings\/connections"[^>]*>.*?<\/a>/s,
+  );
+  assert.ok(link, "Settings navigation must link to Connections");
+  assert.match(link[0], /Подключения/);
+  const connections = await renderSection("connections");
+  assert.doesNotMatch(connections, /id="connections-advanced"/);
+  for (const id of [
+    "connection-tools",
+    "recognition-source",
+    "trainer-ai-tools",
+  ]) {
+    const anchor = connections.match(new RegExp(`<[^>]+\\sid="${id}"[^>]*>`));
+    assert.ok(anchor, `Connections must render ${id}`);
+    assert.doesNotMatch(anchor[0], /^<details\b/);
+    let disclosureDepth = 0;
+    for (const tag of connections
+      .slice(0, anchor.index)
+      .matchAll(/<\/?details\b[^>]*>/g)) {
+      disclosureDepth += tag[0].startsWith("</") ? -1 : 1;
+    }
+    assert.equal(disclosureDepth, 0, `${id} should be immediately visible`);
   }
 });
 
@@ -336,10 +364,15 @@ test("moved controls remain saveable in their new section and old links retain a
     "trainerAiEnabled",
     "cloudConsent",
   ]) {
-    assert.ok(sectionKeys.privacy.includes(key));
+    assert.ok(sectionKeys.connections.includes(key));
+    assert.equal(sectionKeys.privacy.includes(key), false);
     assert.equal(sectionKeys.processing.includes(key), false);
-    assert.equal(catalog.relocatedSettings[key], "privacy");
+    assert.equal(catalog.relocatedSettings[key], "connections");
   }
+  for (const key of ["profile", "processingModel", "recognitionSource"])
+    assert.ok(sectionKeys.connections.includes(key));
+  for (const field of ["connection-tools", "recognition-source"])
+    assert.equal(catalog.relocatedSettings[field], "connections");
   assert.equal(catalog.relocatedSettings["wake-samples"], "diagnostics");
   assert.equal(
     sectionKeys.overlay.some(

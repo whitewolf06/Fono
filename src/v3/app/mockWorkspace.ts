@@ -6,6 +6,7 @@ import { createMockFiles } from "../features/files/infrastructure/mockFiles";
 import { reactive, watch } from "vue";
 import { addDemoApplicationContext } from "../features/history/infrastructure/demoApplicationContext";
 import { createMockHistoryRewrite } from "../features/history/infrastructure/mockRewrite";
+import { historyTrainerStatus } from "../features/history/application/history";
 import { openProjectSite } from "../shared/infrastructure/browser";
 import { createBrowserFeedbackChannel } from "../features/feedback";
 import { createMockDiagnosticReport } from "../features/diagnostic-report";
@@ -237,6 +238,14 @@ export function createMockWorkspace(): Workspace {
       async setIncluded(id, included) {
         const entry = state.history.find((item) => item.id === id);
         if (!entry) throw new Error(uiMessage("ui.a0a69d42bc"));
+        if (included) {
+          const status = historyTrainerStatus(entry, state.preferences);
+          if (status === "unavailable" || status === "settingsRequired") {
+            throw new Error(uiMessage("trainerHistory.unavailable"));
+          }
+          entry.analysisStatus = "ready";
+          entry.analysisReady = true;
+        }
         entry.analyticsIncluded = included;
         if (!included && entry.metadata) delete entry.metadata.speechTiming;
         trainer.invalidate();

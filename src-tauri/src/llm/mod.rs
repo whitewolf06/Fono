@@ -44,8 +44,22 @@ struct ChatRequest<'a> {
     temperature: f32,
     stream: bool,
     max_tokens: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking: Option<ChatOption>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_format: Option<ChatOption>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<Tool<'a>>,
+}
+
+#[derive(Debug, Serialize)]
+struct ChatOption {
+    r#type: &'static str,
+}
+
+enum ChatOutput {
+    Text,
+    Json,
 }
 
 /// Function-calling tool declaration (OpenAI-compatible).
@@ -78,11 +92,12 @@ struct ChatResponse {
 #[derive(Debug, Deserialize)]
 struct ChatChoice {
     message: ChatChoiceMessage,
+    finish_reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct ChatChoiceMessage {
-    content: String,
+    content: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -286,9 +301,14 @@ impl LlmClient {
             original_text,
         })
         .map_err(|error| AppError::Llm(format!("serialize speech analysis input: {error}")))?;
-        let content = self
-            .chat(model, SPEECH_ANALYSIS_SYSTEM_PROMPT, &user, 900)
-            .await?;
+        let request = self.chat_request(
+            model,
+            SPEECH_ANALYSIS_SYSTEM_PROMPT,
+            &user,
+            900,
+            ChatOutput::Json,
+        );
+        let content = response_content(self.send_chat(request).await?)?;
         parse_speech_recommendation(&content, findings.map_or(0, |items| items.len()))
     }
 
@@ -299,10 +319,25 @@ impl LlmClient {
         let model = self
             .selected_model()
             .ok_or_else(|| AppError::Config("Выберите модель речевого тренера".into()))?;
-        let content = self
-            .chat(model, PERIOD_SPEECH_SYSTEM_PROMPT, input, 1400)
-            .await?;
-        parse_period_recommendation(&content)
+        let request = self.chat_request(
+            model,
+            PERIOD_SPEECH_SYSTEM_PROMPT,
+            input,
+            1400,
+            ChatOutput::Json,
+        );
+        let response = self.send_chat(request).await?;
+        let reached_limit = response
+            .choices
+            .first()
+            .is_some_and(|choice| choice.finish_reason.as_deref() == Some("length"));
+        let report = response_content(response)
+            .map_err(|_| AppError::Llm("ИИ вернул пустой отчёт за период".into()))
+            .and_then(|content| parse_period_recommendation(&content));
+        if reached_limit && report.is_err() {
+            return Err(AppError::Llm("ИИ вернул неполный отчёт за период".into()));
+        }
+        report
     }
 
     async fn chat(
@@ -312,7 +347,28 @@ impl LlmClient {
         user: &str,
         max_tokens: u32,
     ) -> AppResult<String> {
-        let req = ChatRequest {
+        let request = self.chat_request(model, system, user, max_tokens, ChatOutput::Text);
+        response_content(self.send_chat(request).await?)
+    }
+
+    fn chat_request<'a>(
+        &self,
+        model: &'a str,
+        system: &'a str,
+        user: &'a str,
+        max_tokens: u32,
+        output: ChatOutput,
+    ) -> ChatRequest<'a> {
+        // DeepSeek thinking and the final answer share max_tokens. A trainer
+        // response can exhaust the budget before emitting any JSON.
+        let deepseek_json = matches!(output, ChatOutput::Json)
+            && reqwest::Url::parse(&self.base_url).is_ok_and(|url| {
+                url.scheme() == "https"
+                    && url.host_str() == Some("api.deepseek.com")
+                    && url.port_or_known_default() == Some(443)
+                    && matches!(url.path().trim_end_matches('/'), "" | "/v1")
+            });
+        ChatRequest {
             model,
             messages: vec![
                 ChatMessage {
@@ -327,14 +383,20 @@ impl LlmClient {
             temperature: 0.2,
             stream: false,
             max_tokens,
+            thinking: deepseek_json.then_some(ChatOption { r#type: "disabled" }),
+            response_format: deepseek_json.then_some(ChatOption {
+                r#type: "json_object",
+            }),
             tools: available_tools(),
-        };
+        }
+    }
 
+    async fn send_chat(&self, request: ChatRequest<'_>) -> AppResult<ChatResponse> {
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
         let mut req_builder = shared_http_client()?
             .post(&url)
             .timeout(REQUEST_TIMEOUT)
-            .json(&req);
+            .json(&request);
         if let Some(key) = &self.api_key {
             req_builder = req_builder.header("Authorization", format!("Bearer {key}"));
         }
@@ -350,10 +412,7 @@ impl LlmClient {
             )));
         }
 
-        let body: ChatResponse = decode_json_response(resp, "parse response").await?;
-        let result = response_content(body)?;
-        crate::vlog!("LLM response received ({} chars)", result.chars().count());
-        Ok(result)
+        decode_json_response(resp, "parse response").await
     }
 }
 
@@ -384,13 +443,16 @@ where
 }
 
 fn response_content(response: ChatResponse) -> AppResult<String> {
-    response
+    let content = response
         .choices
         .into_iter()
         .next()
-        .map(|choice| choice.message.content.trim().to_string())
+        .and_then(|choice| choice.message.content)
+        .map(|content| content.trim().to_string())
         .filter(|content| !content.is_empty())
-        .ok_or_else(|| AppError::Llm("empty LLM response".into()))
+        .ok_or_else(|| AppError::Llm("empty LLM response".into()))?;
+    crate::vlog!("LLM response received ({} chars)", content.chars().count());
+    Ok(content)
 }
 
 fn system_prompt(mode: AiMode, clean_prompt: Option<&str>) -> String {

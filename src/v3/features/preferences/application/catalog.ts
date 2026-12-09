@@ -49,6 +49,16 @@ export const sections: {
     },
   },
   {
+    id: "connections",
+    get title() {
+      return uiMessage("settings.connectionsTitle");
+    },
+    icon: "server",
+    get description() {
+      return uiMessage("settings.connectionsDescription");
+    },
+  },
+  {
     id: "overlay",
     get title() {
       return uiMessage("ui.f4c1856607");
@@ -89,7 +99,7 @@ export const searchIndex: {
     get label() {
       return uiMessage("recognitionSource.title");
     },
-    section: "audio",
+    section: "connections",
     field: "recognition-source",
     keywords:
       "сервер Fono источник подключение токен адрес резерв Kari remote server connection token fallback",
@@ -252,9 +262,18 @@ export const searchIndex: {
   },
   {
     get label() {
+      return uiMessage("settings.connections");
+    },
+    section: "connections",
+    field: "connection-tools",
+    keywords:
+      "профиль модель провайдер ключ deepseek openai llm ollama lm studio api key provider profile",
+  },
+  {
+    get label() {
       return uiMessage("ui.976cfb82ff");
     },
-    section: "processing",
+    section: "connections",
     field: "profile",
     get keywords() {
       return uiMessage("ui.175f0f9475");
@@ -274,7 +293,7 @@ export const searchIndex: {
     get label() {
       return uiMessage("ui.91c097aca3");
     },
-    section: "privacy",
+    section: "connections",
     field: "trainerModel",
     get keywords() {
       return uiMessage("ui.8694023a12");
@@ -375,11 +394,16 @@ export const searchIndex: {
 export const relocatedSettings: Record<string, Section> = {
   recordingSoundsEnabled: "activation",
   recordingSoundsVolume: "activation",
-  trainerModel: "privacy",
-  trainerProfile: "privacy",
-  trainerScope: "privacy",
-  trainerAiEnabled: "privacy",
-  cloudConsent: "privacy",
+  "connection-tools": "connections",
+  "recognition-source": "connections",
+  profile: "connections",
+  processingModel: "connections",
+  "trainer-ai-tools": "connections",
+  trainerModel: "connections",
+  trainerProfile: "connections",
+  trainerScope: "connections",
+  trainerAiEnabled: "connections",
+  cloudConsent: "connections",
   "wake-samples": "diagnostics",
 };
 export const settingFocusFallbacks: Record<string, string> = {
@@ -387,6 +411,7 @@ export const settingFocusFallbacks: Record<string, string> = {
   selectionHotkey: "selectionCaptureEnabled",
   historyRetentionDays: "historyEnabled",
   recordingSoundsVolume: "recordingSoundsEnabled",
+  cloudConsent: "trainerProfile",
 };
 searchIndex.push(
   {

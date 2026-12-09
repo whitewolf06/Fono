@@ -216,7 +216,12 @@ impl HistoryRepository {
         Ok(())
     }
 
-    pub fn set_analytics_included(&self, id: &str, included: bool) -> AppResult<bool> {
+    pub fn set_analytics_included(
+        &self,
+        id: &str,
+        included: bool,
+        settings: &Settings,
+    ) -> AppResult<bool> {
         let mut store = self.access()?;
         let mut entries = self.privacy_entries(&store);
         let Some(entry) = entries.iter_mut().find(|entry| entry.id == id) else {
@@ -227,7 +232,12 @@ impl HistoryRepository {
                 .metadata
                 .as_mut()
                 .is_some_and(|metadata| metadata.speech_timing.take().is_some());
-        if entry.analytics_included == included {
+        let analysis_prepared = if included {
+            analytics::prepare_manual_analysis(entry, settings, chrono::Utc::now())?
+        } else {
+            false
+        };
+        if entry.analytics_included == included && !analysis_prepared {
             if !included && (timing_removed || self.has_pending_privacy()) {
                 self.persist_entries(&mut store, &entries, true)?;
             }

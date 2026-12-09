@@ -135,6 +135,16 @@ export const sectionKeys: Record<Section, (keyof Preferences)[]> = {
     "processingModel",
     "instruction",
   ],
+  connections: [
+    "profile",
+    "processingModel",
+    "recognitionSource",
+    "trainerAiEnabled",
+    "trainerProfile",
+    "trainerModel",
+    "trainerScope",
+    "cloudConsent",
+  ],
   overlay: [
     "overlayEnabled",
     "overlayCompact",
@@ -144,11 +154,6 @@ export const sectionKeys: Record<Section, (keyof Preferences)[]> = {
     "overlayPosition",
   ],
   privacy: [
-    "trainerAiEnabled",
-    "trainerProfile",
-    "trainerModel",
-    "trainerScope",
-    "cloudConsent",
     "historyEnabled",
     "historyRetentionDays",
     "trainerEnabled",

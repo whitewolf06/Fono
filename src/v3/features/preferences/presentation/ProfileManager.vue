@@ -14,8 +14,16 @@ import AppIcon from "../../../shared/presentation/AppIcon.vue";
 import ProfileEditor from "./ProfileEditor.vue";
 const workspace = useWorkspace();
 const ui = useInteraction();
-const { run } = useFeedback();
+const { run, busy, error } = useFeedback();
 const editing = ref<ConnectionProfile | null>(null);
+const checkResult = ref("");
+async function check(profile: ConnectionProfile) {
+  checkResult.value = "";
+  await run(async () => {
+    const result = await workspace.settings.testConnection(profile.id);
+    checkResult.value = `${profile.name} · ${result}`;
+  });
+}
 async function remove(profile: ConnectionProfile) {
   if (
     await ui.confirm({
@@ -43,7 +51,7 @@ async function remove(profile: ConnectionProfile) {
 <template>
   <section class="profile-manager">
     <div class="section-header">
-      <h3>{{ $t("ui.b0f5269bbb") }}</h3>
+      <h3>{{ $t("settings.connections") }}</h3>
       <WlButton
         size="sm"
         variant="ghost"
@@ -61,6 +69,8 @@ async function remove(profile: ConnectionProfile) {
         >{{ $t("ui.71038c53bb") }}</WlButton
       >
     </div>
+    <p v-if="checkResult" class="notice" role="status">{{ checkResult }}</p>
+    <p v-if="error" class="error-text" role="alert">{{ error }}</p>
     <div
       v-for="profile in workspace.state.profiles"
       :key="profile.id"
@@ -78,6 +88,13 @@ async function remove(profile: ConnectionProfile) {
           · {{ profile.model }}</small
         >
       </div>
+      <WlButton
+        size="sm"
+        :aria-label="$t('settings.checkProfile', { name: profile.name })"
+        :disabled="busy"
+        @click="check(profile)"
+        >{{ $t("settings.check") }}</WlButton
+      >
       <WlButton
         size="sm"
         variant="ghost"

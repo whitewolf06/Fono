@@ -1,5 +1,5 @@
 import { uiIntlLocale } from "../../../shared/domain/locale";
-import type { Dictation } from "../../../shared/domain/contracts";
+import type { Dictation, Preferences } from "../../../shared/domain/contracts";
 export function filterHistory(
   entries: Dictation[],
   query: string,
@@ -35,4 +35,38 @@ export function timeLabel(date: string) {
     minute: "2-digit",
     second: "2-digit",
   });
+}
+
+export function historyTrainerStatus(
+  entry: Dictation,
+  preferences: Preferences,
+  now = Date.now(),
+) {
+  const analyticsRetentionDays =
+    preferences.retentionDays === 0 ? Infinity : preferences.retentionDays;
+  const retentionMs =
+    Math.min(analyticsRetentionDays, preferences.historyRetentionDays) *
+    86_400_000;
+  const createdAt = Date.parse(entry.createdAt);
+  if (
+    !entry.original?.trim() ||
+    entry.analysisStatus === "expired" ||
+    !Number.isFinite(createdAt) ||
+    now - createdAt >= retentionMs
+  )
+    return "unavailable";
+
+  if (
+    !preferences.historyEnabled ||
+    !preferences.analyticsConsent ||
+    !preferences.trainerEnabled
+  )
+    return "settingsRequired";
+
+  if (entry.analyticsIncluded === false) return "excluded";
+  if (entry.analysisStatus === "pending") return "pending";
+  if (entry.analysisStatus === "failed") return "failed";
+  if (entry.analysisStatus === "disabled" || entry.analysisReady === false)
+    return "notAnalyzed";
+  return "ready";
 }

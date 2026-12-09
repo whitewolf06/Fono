@@ -31,6 +31,48 @@ pub(super) fn remove_entry(entries: &mut Vec<DictationHistoryEntry>, id: &str) -
     entries.len() != previous_len
 }
 
+pub(super) fn prepare_manual_analysis(
+    entry: &mut DictationHistoryEntry,
+    settings: &Settings,
+    now: chrono::DateTime<chrono::Utc>,
+) -> AppResult<bool> {
+    let retention = settings
+        .analytics_retention_days
+        .min(settings.history_retention_days);
+    if !settings.history_enabled
+        || !settings.analytics_enabled
+        || !settings.speech_trainer_enabled
+        || entry.analysis_status == DictationAnalysisStatus::Expired
+        || now.signed_duration_since(entry.created_at)
+            >= chrono::Duration::days(i64::from(retention))
+        || !entry
+            .original_text
+            .as_ref()
+            .is_some_and(|text| !text.trim().is_empty())
+    {
+        return Err(AppError::Config("Диктовка недоступна для анализа".into()));
+    }
+    if entry.analysis_status == DictationAnalysisStatus::Ready && entry.analysis.is_some() {
+        return Ok(false);
+    }
+
+    let changed = entry.analysis_status != DictationAnalysisStatus::Pending
+        || entry.analysis.is_some()
+        || entry.analysis_error.is_some()
+        || entry.recommendation_status != DictationAnalysisStatus::Disabled
+        || entry.recommendation.is_some()
+        || entry.recommendation_error.is_some();
+    entry.analysis_status = DictationAnalysisStatus::Pending;
+    entry.analysis = None;
+    entry.analysis_error = None;
+    // Explicit inclusion prepares local metrics. Persist this independently of
+    // the queue so restarting the application cannot opt this row into the LLM.
+    entry.recommendation_status = DictationAnalysisStatus::Disabled;
+    entry.recommendation = None;
+    entry.recommendation_error = None;
+    Ok(changed)
+}
+
 pub(super) fn complete_analysis_in_entries(
     entries: &mut [DictationHistoryEntry],
     id: &str,

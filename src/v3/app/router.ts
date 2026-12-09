@@ -42,7 +42,7 @@ export const router = createRouter({
         import("../features/service/presentation/ServicePage.vue"),
     },
     {
-      path: "/settings/:section(general|audio|activation|processing|overlay|privacy|diagnostics)?",
+      path: "/settings/:section(general|audio|activation|processing|connections|overlay|privacy|diagnostics)?",
       component: () =>
         import("../features/preferences/presentation/SettingsPage.vue"),
     },

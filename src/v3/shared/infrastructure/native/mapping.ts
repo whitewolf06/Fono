@@ -412,7 +412,8 @@ export function historyFromNative(e: DictationHistoryEntry): Dictation {
         return uiMessage("ui.a474c5508a");
       },
     })),
-    analysisReady: e.analysis_status === "ready",
+    analysisReady: e.analysis_status === "ready" && e.analysis != null,
+    analysisStatus: e.analysis_status,
   };
 }
 export function jobFromNative(j: LocalTranscriptionJob): ServiceJob {

@@ -62,7 +62,7 @@ watch(
         </div>
         <RouterLink
           class="text-link"
-          to="/settings/privacy?field=trainerModel"
+          to="/settings/connections?field=trainerModel"
           >{{ $t("ui.de885e7fab") }}</RouterLink
         >
       </div>

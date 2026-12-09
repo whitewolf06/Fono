@@ -44,6 +44,7 @@ export type Section =
   | "audio"
   | "activation"
   | "processing"
+  | "connections"
   | "overlay"
   | "privacy"
   | "diagnostics";
@@ -139,6 +140,7 @@ export interface Dictation {
     advice: string;
   }[];
   analysisReady?: boolean;
+  analysisStatus?: "disabled" | "pending" | "ready" | "failed" | "expired";
   id: string;
   createdAt: string;
   text: string;
