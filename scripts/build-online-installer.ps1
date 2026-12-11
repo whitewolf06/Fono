@@ -13,6 +13,8 @@ $version = (Get-Content -LiteralPath (Join-Path $repoRoot 'package.json') -Raw |
 $channel = Get-Content -LiteralPath (Join-Path $repoRoot 'src-tauri\update-channel.json') -Raw | ConvertFrom-Json
 $outputDirectory = Join-Path $repoRoot 'build\online-installer'
 New-Item -ItemType Directory -Force -Path $outputDirectory | Out-Null
+& node (Join-Path $PSScriptRoot 'clean-build-cache.mjs') --apply --if-needed
+if ($LASTEXITCODE -ne 0) { throw 'Build cache maintenance failed.' }
 
 Push-Location $crateRoot
 try {
@@ -55,5 +57,12 @@ try {
     Write-Host "Prepared: $destination"
     Write-Host 'The online installer has not been launched, installed or published.'
 } finally {
+    $nativeExitCode = $LASTEXITCODE
     Pop-Location
+    try {
+        & node (Join-Path $PSScriptRoot 'clean-build-cache.mjs') --apply --if-needed
+        if ($LASTEXITCODE -ne 0) { Write-Warning 'Build cache maintenance was deferred.' }
+    } finally {
+        $global:LASTEXITCODE = $nativeExitCode
+    }
 }

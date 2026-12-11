@@ -25,6 +25,8 @@ foreach ($argument in $CargoArguments) {
         throw 'CargoArguments contains a wrapper-owned option; use TestArguments for harness options.'
     }
 }
+& node (Join-Path $PSScriptRoot 'clean-build-cache.mjs') --apply --if-needed
+if ($LASTEXITCODE -ne 0) { throw 'Build cache maintenance failed.' }
 $jsonDirectory = Join-Path $repoRoot 'build\checks'
 New-Item -ItemType Directory -Force -Path $jsonDirectory | Out-Null
 $messagesPath = Join-Path $jsonDirectory ("native-test-artifacts-" + [Guid]::NewGuid().ToString('N') + '.jsonl')
@@ -56,7 +58,14 @@ try {
     }
     exit $LASTEXITCODE
 } finally {
+    $nativeExitCode = $LASTEXITCODE
     Pop-Location
     # Only the unique manifest created by this invocation is removed.
     Remove-Item -LiteralPath $messagesPath -Force -ErrorAction SilentlyContinue
+    try {
+        & node (Join-Path $PSScriptRoot 'clean-build-cache.mjs') --apply --if-needed
+        if ($LASTEXITCODE -ne 0) { Write-Warning 'Build cache maintenance was deferred.' }
+    } finally {
+        $global:LASTEXITCODE = $nativeExitCode
+    }
 }
