@@ -1,4 +1,5 @@
 //! Explicit archive editing owns its work and updater lease beyond IPC waiters.
+mod comparison;
 mod profiles;
 use crate::{
     error::{AppError, AppResult},
@@ -9,6 +10,7 @@ use crate::{
     state::AppState,
     types::Settings,
 };
+pub(crate) use comparison::{compare, ComparisonRequest};
 use fono_core::OperationCancellation;
 use parking_lot::Mutex;
 pub(crate) use profiles::{profile_options, RewriteProfile};
@@ -175,18 +177,22 @@ async fn execute(
     .await
 }
 
-async fn execute_with(
-    repository: Arc<HistoryRepository>,
-    settings_now: impl Fn() -> Settings,
-    request: RewriteRequest,
-    cancel: OperationCancellation,
-) -> AppResult<RewriteVariant> {
-    let settings = settings_now();
+async fn prepare(
+    settings: &Settings,
+    profile_id: &str,
+    profile_revision: &str,
+    cloud_consent: bool,
+    load: impl FnOnce() -> AppResult<rewrites::RewriteMaterial> + Send + 'static,
+) -> AppResult<(
+    RewriteProfile,
+    rewrites::RewriteMaterial,
+    crate::llm::LlmClient,
+)> {
     if !settings.history_enabled {
         return Err(rewrites::unavailable());
     }
-    let profile = profiles::selected(&settings, &request.profile_id, &request.profile_revision)?;
-    if profile.cloud && !request.cloud_consent {
+    let profile = profiles::selected(settings, profile_id, profile_revision)?;
+    if profile.cloud && !cloud_consent {
         return Err(AppError::Config(
             "Подтвердите передачу текста выбранному облачному подключению.".into(),
         ));
@@ -195,30 +201,47 @@ async fn execute_with(
         .llm_profile(Some(&profile.id))
         .cloned()
         .ok_or_else(rewrites::unavailable)?;
-    let prep_repository = repository.clone();
-    let entry_id = request.entry_id.clone();
-    let source = request.source;
-    let expected = request.source_fingerprint.clone();
     let model = profile.model.clone();
-    let client_lease = super::updates::activity::lease()?;
-    let (material, client) = tauri::async_runtime::spawn_blocking(move || {
-        let _lease = client_lease;
-        let material = prep_repository.rewrite_material(&entry_id, source)?;
-        if material.fingerprint != expected {
-            return Err(rewrites::unavailable());
-        }
+    let (material, client) = blocking(move || {
+        let material = load()?;
         let client = crate::llm::LlmClient::from_profile(&native_profile, Some(&model));
         Ok((material, client))
     })
-    .await
-    .map_err(|_| AppError::Internal("Фоновая операция не завершилась".into()))??;
-    if cancel.is_cancelled() || repository.rewrite_epoch() != material.epoch {
-        return Err(cancelled());
-    }
+    .await?;
     if !client.is_configured(profile.requires_key) {
         return Err(AppError::Config(
             "Выберите подключение и модель для обработки текста".into(),
         ));
+    }
+    Ok((profile, material, client))
+}
+
+async fn execute_with(
+    repository: Arc<HistoryRepository>,
+    settings_now: impl Fn() -> Settings,
+    request: RewriteRequest,
+    cancel: OperationCancellation,
+) -> AppResult<RewriteVariant> {
+    let prep_repository = repository.clone();
+    let entry_id = request.entry_id.clone();
+    let source = request.source;
+    let expected = request.source_fingerprint.clone();
+    let (profile, material, client) = prepare(
+        &settings_now(),
+        &request.profile_id,
+        &request.profile_revision,
+        request.cloud_consent,
+        move || {
+            let material = prep_repository.rewrite_material(&entry_id, source)?;
+            if material.fingerprint != expected {
+                return Err(rewrites::unavailable());
+            }
+            Ok(material)
+        },
+    )
+    .await?;
+    if cancel.is_cancelled() || repository.rewrite_epoch() != material.epoch {
+        return Err(cancelled());
     }
     let key = rewrites::cache_key(
         &request.entry_id,

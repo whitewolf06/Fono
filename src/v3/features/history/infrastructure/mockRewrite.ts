@@ -1,4 +1,5 @@
 import type { WorkspaceState } from "../../../shared/domain/contracts";
+import { demoComparison } from "./demoComparison";
 import type {
   HistoryRewritePort,
   RewriteContext,
@@ -94,6 +95,37 @@ export function createMockHistoryRewrite(state: WorkspaceState) {
   const port: HistoryRewritePort = {
     createOperationId: () => crypto.randomUUID(),
     context,
+    async compare(request) {
+      if (jobs.size) throw new Error("busy");
+      jobs.set(request.operationId, false);
+      const start = epoch;
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 900));
+        const value = await context(request.entryId);
+        const entry = state.history.find((item) => item.id === request.entryId);
+        const profile = value.profiles.find(
+          (item) => item.id === request.profileId,
+        );
+        if (
+          start !== epoch ||
+          jobs.get(request.operationId) ||
+          !value.enabled ||
+          !state.preferences.trainerEnabled ||
+          !state.preferences.analyticsConsent ||
+          !entry?.original ||
+          entry.analyticsIncluded === false ||
+          value.originalFingerprint !== request.sourceFingerprint ||
+          !profile?.configured ||
+          profile.revision !== request.profileRevision ||
+          (profile.cloud && !request.cloudConsent) ||
+          !state.aiAvailable
+        )
+          throw new Error("comparison unavailable");
+        return demoComparison(entry.id, entry.original);
+      } finally {
+        jobs.delete(request.operationId);
+      }
+    },
     async run(request: RewriteRequest) {
       if (jobs.size) throw new Error("busy");
       jobs.set(request.operationId, false);

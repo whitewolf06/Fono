@@ -126,7 +126,7 @@
   --fono-trainer-ranking-count-width: 56px;
   --fono-trainer-ranking-density-width: 92px;
   --fono-trainer-ranking-sessions-width: 80px;
-  --fono-trainer-workspace-min-height: 220px;
+  --fono-trainer-workspace-min-height: clamp(420px, 72dvh, 780px);
   --fono-trainer-entry-list-compact-height: 300px;
   --fono-trainer-day-select-width: 160px;
   --fono-panel-width: 1200px;

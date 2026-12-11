@@ -5,11 +5,9 @@ import {
 } from "../../../shared/domain/messages";
 import { translateAuthored } from "../../../shared/domain/messages";
 
-import { computed, watch } from "vue";
-import { WlButton, WlCard } from "@whitelife-core/ui-kit";
+import { computed } from "vue";
 import type { Dictation } from "../../../shared/domain/contracts";
-import { useWorkspace } from "../../../shared/application/workspace";
-import { useFeedback } from "../../../shared/application/feedback";
+import TrainerTranscript from "./TrainerTranscript.vue";
 import { engineNames } from "../../../shared/domain/speechModels";
 import AppIcon from "../../../shared/presentation/AppIcon.vue";
 import { analyze } from "../domain/analysis";
@@ -27,8 +25,6 @@ import {
 } from "../application/overview";
 
 const props = defineProps<{ entry: Dictation }>();
-const workspace = useWorkspace();
-const { busy, run, error } = useFeedback();
 const findings = computed(() => analyze(props.entry));
 const categoryCounts = computed(() =>
   chartCategories.map((category) => ({
@@ -72,12 +68,6 @@ const technicalFacts = computed(() => {
     );
   return facts.join(" · ");
 });
-watch(
-  () => props.entry.id,
-  () => {
-    error.value = "";
-  },
-);
 function markerTitle(segment: TranscriptHighlight): string {
   const title =
     chartCategories.find((category) => category.key === segment.category)
@@ -119,26 +109,7 @@ function markerTitle(segment: TranscriptHighlight): string {
     <p v-if="technicalFacts" class="muted trainer-technical">
       {{ technicalFacts }}
     </p>
-    <WlCard class="trainer-detail-card trainer-original">
-      <template #title>
-        <div class="trainer-original-heading">
-          <h3>{{ $t("ui.421252fcb5") }}</h3>
-          <WlButton
-            size="sm"
-            variant="soft"
-            :disabled="busy"
-            @click="
-              run(
-                () => workspace.copy(entry.original || ''),
-                $t('ui.26618376ef'),
-              )
-            "
-          >
-            <template #icon><AppIcon name="copy" :size="14" /></template
-            >{{ $t("ui.1ecddf40bf") }}
-          </WlButton>
-        </div>
-      </template>
+    <TrainerTranscript :entry="entry">
       <div
         class="trainer-original-text"
         role="group"
@@ -185,8 +156,7 @@ function markerTitle(segment: TranscriptHighlight): string {
           <dd>{{ category.count }}</dd>
         </div>
       </dl>
-    </WlCard>
-    <p v-if="error" role="alert" class="error-text">{{ error }}</p>
+    </TrainerTranscript>
   </article>
 </template>
 
@@ -241,36 +211,6 @@ function markerTitle(segment: TranscriptHighlight): string {
 .trainer-technical {
   font-size: var(--fono-type-sm);
   overflow-wrap: anywhere;
-}
-.trainer-detail-card {
-  min-width: 0;
-  background: var(--fono-canvas);
-}
-.trainer-detail-card :deep(.wl-card__caption) {
-  padding: var(--fono-space-4) var(--fono-space-4) 0;
-}
-.trainer-detail-card :deep(.wl-card__content) {
-  padding: var(--fono-space-4);
-}
-.trainer-original-heading {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--fono-space-3);
-}
-h3 {
-  font-size: var(--fono-type-lg);
-  margin: 0;
-}
-.trainer-original-text {
-  max-height: var(--fono-text-max-height);
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  color: var(--fono-text);
-  font-size: var(--fono-type-md);
-  line-height: 1.8;
 }
 .transcript-marker {
   color: var(--marker-color);

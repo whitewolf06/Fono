@@ -144,7 +144,7 @@ function chooseSort(value: unknown) {
           >
         </button>
       </div>
-      <TrainerDetails v-if="selected" :entry="selected" />
+      <TrainerDetails v-if="selected && active" :entry="selected" />
     </div>
   </template>
   <EmptyState

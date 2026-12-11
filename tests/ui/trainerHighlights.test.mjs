@@ -227,9 +227,15 @@ test("TrainerDetails renders exact escaped transcript text and marks without HTM
   });
   app.use(WlConfig);
   app.use(WlToastService);
+  const { interactionKey, createInteraction } = await server.ssrLoadModule(
+    "/src/v3/shared/application/interaction.ts",
+  );
+  app.provide(interactionKey, createInteraction());
   app.component("RouterLink", { render: () => null });
   app.provide(workspaceKey, {
+    historyRewrite: { context: async () => ({ enabled: false }) },
     state: {
+      profiles: [],
       preferences: { trainerAiEnabled: true, trainerModel: "fixture-model" },
     },
     native: false,
@@ -239,6 +245,7 @@ test("TrainerDetails renders exact escaped transcript text and marks without HTM
     /class="trainer-original-text"[^>]*>([\s\S]*?)<\/div>/u,
   )?.[1];
   assert.ok(content);
+  assert.match(html, /Как сказать иначе|Suggest alternatives/u);
   assert.match(content, /<mark[^>]*class="transcript-marker"/u);
   assert.match(content, /data-category="filler"/u);
   assert.equal(

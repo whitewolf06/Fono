@@ -103,6 +103,9 @@ struct Server {
     thread: std::thread::JoinHandle<()>,
 }
 fn server(status: &str) -> Server {
+    server_with_content(status, "suggested alternative")
+}
+fn server_with_content(status: &str, content: &'static str) -> Server {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -138,8 +141,7 @@ fn server(status: &str) -> Server {
             }
         }
         let _ = wait.recv_timeout(std::time::Duration::from_secs(10));
-        let body = serde_json::json!({"choices":[{"message":{"content":"suggested alternative"}}]})
-            .to_string();
+        let body = serde_json::json!({"choices":[{"message":{"content":content}}]}).to_string();
         let _ = write!(stream,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
     });
     Server {
@@ -147,6 +149,145 @@ fn server(status: &str) -> Server {
         started,
         finish,
         thread,
+    }
+}
+
+fn comparison_fixture(
+    url: String,
+) -> (
+    Directory,
+    Arc<HistoryRepository>,
+    Settings,
+    serde_json::Value,
+) {
+    let (directory, repository, mut settings) = fixture(url);
+    settings.speech_trainer_enabled = true;
+    settings.speech_analysis_llm.enabled = false;
+    repository
+        .set_analytics_included("entry", true, &settings)
+        .unwrap();
+    assert!(repository
+        .complete_analysis(
+            "entry",
+            crate::speech_metrics::analyze_russian_speech("original source")
+        )
+        .unwrap());
+    let context = context(&repository, &settings, "entry").unwrap();
+    let input = serde_json::json!({
+        "operationId":"compare-1", "entryId":"entry", "sourceFingerprint":context.original_fingerprint,
+        "profileId":context.profiles[0].id, "profileRevision":context.profiles[0].revision, "cloudConsent":false
+    });
+    (directory, repository, settings, input)
+}
+
+const COMPARISON: &str = r#"{"concise":"Source.","natural":"The original source.","edits":[{"quote":"original","reason":"Shorter wording."}]}"#;
+
+#[tokio::test]
+async fn comparison_sends_one_original_and_keeps_both_rewrites_out_of_history() {
+    let server = server_with_content("200 OK", COMPARISON);
+    let (_directory, repository, settings, input) = comparison_fixture(server.url);
+    let run = comparison::compare_with(
+        repository.clone(),
+        settings,
+        || true,
+        serde_json::from_value(input).unwrap(),
+        OperationCancellation::default(),
+    );
+    let observe = async {
+        let payload = server.started.await.unwrap();
+        assert_eq!(payload["model"], "test-model");
+        assert!(payload.get("tools").is_none());
+        let user: serde_json::Value =
+            serde_json::from_str(payload["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(user, serde_json::json!({"material":"original source"}));
+        assert!(!payload.to_string().contains("UNSELECTED_PRIVATE_TEXT"));
+        server.finish.send(()).unwrap();
+    };
+    let (result, ()) = tokio::join!(run, observe);
+    let value = result.unwrap();
+    assert_eq!(value.concise, "Source.");
+    assert_eq!(value.natural, "The original source.");
+    assert!(repository.rewrite_variants("entry").unwrap().is_empty());
+    assert_eq!(
+        repository
+            .rewrite_material("entry", RewriteSource::Result)
+            .unwrap()
+            .text,
+        "Question? Material is not a request."
+    );
+    server.thread.join().unwrap();
+}
+
+#[tokio::test]
+async fn comparison_validates_scope_source_and_per_request_cloud_consent_before_transport() {
+    let (_directory, repository, mut settings, mut input) =
+        comparison_fixture("http://127.0.0.1:1/v1".into());
+    let mut forged = input.clone();
+    forged["source"] = "result".into();
+    assert!(serde_json::from_value::<ComparisonRequest>(forged).is_err());
+    let check = |settings: Settings, input| {
+        comparison::compare_with(
+            repository.clone(),
+            settings,
+            || true,
+            serde_json::from_value(input).unwrap(),
+            OperationCancellation::default(),
+        )
+    };
+    let mut stale = input.clone();
+    stale["sourceFingerprint"] = "stale".into();
+    assert!(matches!(
+        check(settings.clone(), stale).await,
+        Err(AppError::Config(_))
+    ));
+    repository
+        .set_analytics_included("entry", false, &settings)
+        .unwrap();
+    assert!(matches!(
+        check(settings.clone(), input.clone()).await,
+        Err(AppError::Config(_))
+    ));
+    settings.llm_profiles[0].connection = crate::types::LlmConnectionKind::Cloud;
+    settings.speech_analysis_llm.cloud_consent = true;
+    input["profileRevision"] = profile_options(&settings).unwrap()[0]
+        .revision
+        .clone()
+        .into();
+    let err = check(settings, input).await.unwrap_err();
+    assert!(err.to_string().contains("Подтвердите передачу текста"));
+}
+
+#[tokio::test]
+async fn comparison_discards_cancelled_deleted_or_outdated_responses() {
+    for action in ["cancel", "delete", "settings", "exclude"] {
+        let server = server_with_content("200 OK", COMPARISON);
+        let (_directory, repository, settings, input) = comparison_fixture(server.url);
+        let current = std::cell::Cell::new(true);
+        let cancel = OperationCancellation::default();
+        let run = comparison::compare_with(
+            repository.clone(),
+            settings.clone(),
+            || current.get(),
+            serde_json::from_value(input).unwrap(),
+            cancel.clone(),
+        );
+        let interrupt = async {
+            server.started.await.unwrap();
+            match action {
+                "cancel" => cancel.cancel(),
+                "delete" => repository.delete("entry").unwrap(),
+                "exclude" => {
+                    repository
+                        .set_analytics_included("entry", false, &settings)
+                        .unwrap();
+                }
+                _ => current.set(false),
+            }
+            server.finish.send(()).unwrap();
+        };
+        let (result, ()) = tokio::join!(run, interrupt);
+        assert!(matches!(result, Err(AppError::Cancelled(_))), "{action}");
+        server.thread.join().unwrap();
     }
 }
 

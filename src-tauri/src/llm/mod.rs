@@ -5,7 +5,9 @@
 //! в запросе, но активные инструменты пока не вызываются (заготовка для
 //! будущих команд: «ответь на email», «кратко перескажи» и т.п.).
 
+mod comparison;
 mod history_rewrite;
+pub(crate) use comparison::TranscriptComparison;
 pub(crate) mod presets;
 pub(crate) mod selection;
 mod speech;

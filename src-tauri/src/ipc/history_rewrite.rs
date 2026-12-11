@@ -1,5 +1,5 @@
 use crate::{
-    application::history_rewrite::{self, RewriteContext, RewriteRequest},
+    application::history_rewrite::{self, ComparisonRequest, RewriteContext, RewriteRequest},
     error::AppResult,
     history::rewrites::RewriteVariant,
     state::AppState,
@@ -24,6 +24,14 @@ pub(crate) async fn create_history_rewrite(
     request: RewriteRequest,
 ) -> AppResult<RewriteVariant> {
     history_rewrite::run(app, request).await
+}
+
+#[tauri::command]
+pub(crate) async fn compare_trainer_transcript(
+    app: AppHandle,
+    request: ComparisonRequest,
+) -> AppResult<crate::llm::TranscriptComparison> {
+    history_rewrite::compare(app, request).await
 }
 
 #[tauri::command]

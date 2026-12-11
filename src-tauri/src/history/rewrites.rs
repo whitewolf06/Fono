@@ -101,11 +101,31 @@ impl HistoryRepository {
         id: &str,
         source: RewriteSource,
     ) -> AppResult<RewriteMaterial> {
+        self.checked_material(id, source, |_| true)
+    }
+
+    pub(crate) fn comparison_material(
+        &self,
+        id: &str,
+        settings: &crate::types::Settings,
+    ) -> AppResult<RewriteMaterial> {
+        self.checked_material(id, RewriteSource::Original, |entry| {
+            super::source::eligible(entry, settings, chrono::Utc::now())
+        })
+    }
+
+    fn checked_material(
+        &self,
+        id: &str,
+        source: RewriteSource,
+        allowed: impl FnOnce(&DictationHistoryEntry) -> bool,
+    ) -> AppResult<RewriteMaterial> {
         let store = self.read_access()?;
         let entry = store
             .entries
             .iter()
             .find(|entry| entry.id == id)
+            .filter(|entry| allowed(entry))
             .ok_or_else(unavailable)?;
         let (text, fingerprint) = material(entry, source)?;
         Ok(RewriteMaterial {

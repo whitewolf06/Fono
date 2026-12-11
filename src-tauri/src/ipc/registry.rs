@@ -42,6 +42,7 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         crate::ipc::system::get_dictation_history,
         crate::ipc::history_rewrite::get_history_rewrite_context,
         crate::ipc::history_rewrite::create_history_rewrite,
+        crate::ipc::history_rewrite::compare_trainer_transcript,
         crate::ipc::history_rewrite::cancel_history_rewrite,
         crate::ipc::history_rewrite::delete_history_rewrite,
         crate::ipc::system::clear_dictation_history,

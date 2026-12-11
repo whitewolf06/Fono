@@ -36,6 +36,132 @@ function deferred() {
 const tick = async () => {
   for (let count = 0; count < 8; count++) await Promise.resolve();
 };
+
+const alternatives = {
+  concise: "Кратко",
+  natural: "Своими словами",
+  edits: [{ quote: "Так", reason: "Запинка" }],
+};
+async function comparisonFixture(overrides = {}) {
+  const { createTranscriptComparison } = await server.ssrLoadModule(
+    "/src/v3/features/trainer/application/transcriptComparison.ts",
+  );
+  const calls = [],
+    cancelled = [];
+  let number = 0;
+  const controller = createTranscriptComparison({
+    createOperationId: () => `operation-${++number}`,
+    context: async (id) => ({
+      enabled: true,
+      originalFingerprint: `source-${id}`,
+      defaultProfileId: "local",
+      profiles: [
+        { id: "local", configured: true, revision: "local-rev", cloud: false },
+        { id: "cloud", configured: true, revision: "cloud-rev", cloud: true },
+      ],
+    }),
+    compare: async (request) => {
+      calls.push(request);
+      return alternatives;
+    },
+    cancel: async (id) => {
+      cancelled.push(id);
+    },
+    ...overrides,
+  });
+  await controller.open("a");
+  return { controller, state: controller.state, calls, cancelled };
+}
+
+test("one explicit comparison retrieves both alternatives, switching views never sends the text again", async () => {
+  const { controller: c, state, calls } = await comparisonFixture();
+  assert.equal(state.view, "original");
+  assert.equal(calls.length, 0);
+  await c.generate(assert.fail);
+  assert.deepEqual(calls, [
+    {
+      operationId: "operation-1",
+      entryId: "a",
+      sourceFingerprint: "source-a",
+      profileId: "local",
+      profileRevision: "local-rev",
+      cloudConsent: false,
+    },
+  ]);
+  assert.equal(state.view, "concise");
+  for (const view of ["natural", "original", "concise"]) {
+    c.selectView(view);
+    assert.equal(state.view, view);
+  }
+  assert.equal(calls.length, 1);
+  await c.open("b");
+  assert.equal(state.view, "original");
+  assert.equal(state.result, null);
+});
+
+test("cloud consent belongs only to the confirmed selection and request", async () => {
+  const { controller: c, calls } = await comparisonFixture();
+  c.selectProfile("cloud");
+  await c.generate(async () => false);
+  const decision = deferred();
+  const first = c.generate(() => decision.promise);
+  await c.open("b");
+  decision.resolve(true);
+  await first;
+  assert.equal(calls.length, 0);
+  await c.generate(async (p) => p.id === "cloud");
+  assert.equal(calls[0].entryId, "b");
+  assert.equal(calls[0].cloudConsent, true);
+  await c.generate(async () => false);
+  assert.equal(calls.length, 1);
+  c.selectProfile("local");
+  assert.equal(c.state.result, null);
+});
+
+test("cancel, selecting another dictation and disposal suppress late comparisons", async () => {
+  for (const action of ["cancel", "open", "reset"]) {
+    const pending = deferred();
+    let count = 0;
+    const {
+      controller: c,
+      state,
+      cancelled,
+    } = await comparisonFixture({
+      compare: () => {
+        count++;
+        return pending.promise;
+      },
+    });
+    const run = c.generate(assert.fail);
+    await c.generate(assert.fail);
+    assert.equal(count, 1);
+    assert.equal(state.generating, true);
+    await c[action]("b");
+    pending.resolve(alternatives);
+    await run;
+    assert.deepEqual(cancelled, ["operation-1"]);
+    assert.equal(state.generating, false);
+    assert.equal(state.result, null);
+    assert.equal(state.error, "");
+  }
+});
+
+test("comparison failures are safe to retry and never expose arbitrary provider errors", async () => {
+  let count = 0;
+  const { controller: c, state } = await comparisonFixture({
+    compare: async () => {
+      if (!count++) throw new Error("UNTRUSTED");
+      return alternatives;
+    },
+  });
+  await c.generate(assert.fail);
+  assert.ok(state.error);
+  assert.doesNotMatch(state.error, /UNTRUSTED/u);
+  assert.equal(state.view, "original");
+  await c.generate(assert.fail);
+  assert.equal(state.error, "");
+  assert.deepEqual(state.result, alternatives);
+});
 const report = (fingerprint, options = {}) => ({
   snapshot: { fingerprint, days: 7 },
   stale: false,
