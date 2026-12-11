@@ -29,6 +29,7 @@ pub(super) enum Trigger {
     Refresh,
     OverlayShown,
     OverlayRestart,
+    DisplayReset,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,10 +40,19 @@ pub(super) struct Ticket {
     sequence: u64,
 }
 
+// The display reset must not consume the health check for a recording that
+// starts while the monitor is waking up. Both belong to this HWND only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DisplayReset {
+    Queued(Ticket),
+    AfterHide,
+}
+
 #[derive(Default)]
 struct Slot {
     instance: u64,
     pending: Option<Ticket>,
+    display_reset: Option<DisplayReset>,
 }
 
 #[derive(Default)]
@@ -67,7 +77,7 @@ impl Policy {
         let instance = self.next;
         *self.slot_mut(surface) = Slot {
             instance,
-            pending: None,
+            ..Slot::default()
         };
         instance
     }
@@ -103,6 +113,45 @@ impl Policy {
         self.request_for(Surface::Overlay, instance, Trigger::OverlayShown)
     }
 
+    pub fn request_display_reset(&mut self, instance: u64) -> Option<Ticket> {
+        let slot = self.slot(Surface::Overlay);
+        if self.closed
+            || instance == 0
+            || instance != slot.instance
+            || slot.display_reset.is_some()
+            || slot
+                .pending
+                .is_some_and(|t| t.trigger == Trigger::OverlayRestart)
+        {
+            return None;
+        }
+        self.next += 1;
+        let ticket = Ticket {
+            surface: Surface::Overlay,
+            instance,
+            trigger: Trigger::DisplayReset,
+            sequence: self.next,
+        };
+        self.slot_mut(Surface::Overlay).display_reset = Some(DisplayReset::Queued(ticket));
+        Some(ticket)
+    }
+
+    pub fn defer_display_reset(&mut self, ticket: Ticket) {
+        if ticket.trigger == Trigger::DisplayReset && self.current(ticket) {
+            self.slot_mut(Surface::Overlay).display_reset = Some(DisplayReset::AfterHide);
+        }
+    }
+
+    pub fn resume_deferred_reset(&mut self) -> Option<Ticket> {
+        let slot = self.slot_mut(Surface::Overlay);
+        if slot.display_reset != Some(DisplayReset::AfterHide) {
+            return None;
+        }
+        slot.display_reset = None;
+        let instance = slot.instance;
+        self.request_display_reset(instance)
+    }
+
     pub fn request_overlay_restart(&mut self) -> Option<Ticket> {
         let slot = self.slot(Surface::Overlay);
         if self.closed
@@ -116,6 +165,7 @@ impl Policy {
         let instance = slot.instance;
         // A manual restart overrides queued probes of this overlay only.
         self.slot_mut(Surface::Overlay).pending = None;
+        self.slot_mut(Surface::Overlay).display_reset = None;
         self.overlay_show_recovery_requested = true;
         self.request_for(Surface::Overlay, instance, Trigger::OverlayRestart)
     }
@@ -132,7 +182,12 @@ impl Policy {
     }
 
     pub fn current(&self, ticket: Ticket) -> bool {
-        !self.closed && self.slot(ticket.surface).pending == Some(ticket)
+        let slot = self.slot(ticket.surface);
+        !self.closed
+            && match ticket.trigger {
+                Trigger::DisplayReset => slot.display_reset == Some(DisplayReset::Queued(ticket)),
+                _ => slot.pending == Some(ticket),
+            }
     }
 
     #[cfg(windows)]
@@ -142,7 +197,12 @@ impl Policy {
 
     pub fn finish(&mut self, ticket: Ticket) {
         if self.current(ticket) {
-            self.slot_mut(ticket.surface).pending = None;
+            let slot = self.slot_mut(ticket.surface);
+            if ticket.trigger == Trigger::DisplayReset {
+                slot.display_reset = None;
+            } else {
+                slot.pending = None;
+            }
         }
     }
 

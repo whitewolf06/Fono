@@ -18,7 +18,7 @@ mod window_layout;
 
 pub(crate) use visibility::request as request_visibility;
 #[cfg(windows)]
-pub(crate) use visibility::requested_visible;
+pub(crate) use visibility::{idle_for_display_reset, requested_visible};
 
 #[derive(Clone, Copy, Serialize)]
 pub struct OverlayPreview {

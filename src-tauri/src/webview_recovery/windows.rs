@@ -129,7 +129,11 @@ unsafe extern "system" fn window_proc(
             detach_hwnd(hwnd);
         } else if is_resume(message, wparam.0) {
             let hook = &*(data as *const Hook);
-            super::request(hook.app.clone(), hook.surface, hook.instance);
+            if hook.surface == Surface::Overlay {
+                super::display_changed(&hook.app, hook.instance);
+            } else {
+                super::request(hook.app.clone(), hook.surface, hook.instance);
+            }
         }
         DefSubclassProc(hwnd, message, wparam, lparam)
     }

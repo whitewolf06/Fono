@@ -20,6 +20,36 @@ use crate::{
     types::PipelineState,
 };
 
+#[test]
+fn display_reset_waits_for_dictation_selection_and_preview_even_when_overlay_disabled() {
+    let idle = Snapshot {
+        phase: PipelineState::Idle,
+        enabled: false,
+        pending: false,
+        preview: false,
+    };
+    assert!(idle.idle_for_display_reset());
+    for phase in [
+        PipelineState::Listening,
+        PipelineState::Transcribing,
+        PipelineState::Processing,
+        PipelineState::AwaitingAction,
+        PipelineState::Injecting,
+    ] {
+        assert!(!Snapshot { phase, ..idle }.idle_for_display_reset());
+    }
+    assert!(!Snapshot {
+        pending: true,
+        ..idle
+    }
+    .idle_for_display_reset());
+    assert!(!Snapshot {
+        preview: true,
+        ..idle
+    }
+    .idle_for_display_reset());
+}
+
 struct QueuedUi(UnboundedSender<(ThreadId, UiTask)>);
 
 impl Scheduler for QueuedUi {

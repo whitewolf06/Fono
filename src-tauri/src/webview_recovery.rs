@@ -110,10 +110,28 @@ pub(crate) fn check_overlay_after_show(app: &tauri::AppHandle, repair: bool) {
 pub(crate) fn overlay_hidden(app: &tauri::AppHandle) {
     #[cfg(windows)]
     if let Some(runtime) = app.try_state::<Runtime>() {
-        runtime.policy.lock().overlay_hidden();
+        let deferred = {
+            let mut policy = runtime.policy.lock();
+            policy.overlay_hidden();
+            policy.resume_deferred_reset()
+        };
+        if let Some(ticket) = deferred {
+            schedule_recovery(app.clone(), ticket, runtime.policy.clone(), false);
+        }
     }
     #[cfg(not(windows))]
     let _ = app;
+}
+
+#[cfg(windows)]
+fn display_changed(app: &tauri::AppHandle, instance: u64) {
+    let Some(runtime) = app.try_state::<Runtime>() else {
+        return;
+    };
+    let ticket = runtime.policy.lock().request_display_reset(instance);
+    if let Some(ticket) = ticket {
+        schedule_recovery(app.clone(), ticket, runtime.policy.clone(), false);
+    }
 }
 
 /// An explicit overlay reset also checks whether its renderer still responds.
@@ -230,6 +248,13 @@ fn schedule_recovery(
         if !policy.lock().current(ticket) {
             return;
         }
+        // A mounted DOM and a responsive controller do not prove a transparent
+        // WebView produced a frame after a display transition. Rebuild only
+        // the hidden indicator, with a final idle check on the owner thread.
+        if ticket.trigger == Trigger::DisplayReset {
+            dispatch_recreate(app, ticket, policy, activity);
+            return;
+        }
         tracing::info!(
             event = "webview_recovery",
             window = surface.label(),
@@ -258,29 +283,40 @@ fn schedule_recovery(
             policy.lock().finish(ticket);
             return;
         }
-        let ui_app = app.clone();
-        let ui_policy = policy.clone();
-        // The queued UI operation retains its fence until it actually ends.
-        if app
-            .run_on_main_thread(move || {
-                if !ui_policy.lock().current(ticket) {
-                    return;
-                }
-                if begin_recreate(&ui_app, ticket, activity).is_err() {
-                    tracing::warn!(
-                        event = "webview_recovery",
-                        window = surface.label(),
-                        stage = "recreate_failed",
-                        "could not recreate failed renderer"
-                    );
-                    ui_policy.lock().finish(ticket);
-                }
-            })
-            .is_err()
-        {
-            policy.lock().finish(ticket);
-        }
+        dispatch_recreate(app, ticket, policy, activity);
     });
+}
+
+#[cfg(windows)]
+fn dispatch_recreate(
+    app: tauri::AppHandle,
+    ticket: Ticket,
+    policy: Arc<Mutex<Policy>>,
+    activity: crate::application::updates::activity::ActivityLease<'static>,
+) {
+    let ui_app = app.clone();
+    let ui_policy = policy.clone();
+    // The queued UI operation retains its fence until it actually ends.
+    if app
+        .run_on_main_thread(move || {
+            if !ui_policy.lock().current(ticket) {
+                return;
+            }
+            if begin_recreate(&ui_app, ticket, activity).is_err() {
+                tracing::warn!(
+                    event = "webview_recovery",
+                    window = ticket.surface.label(),
+                    trigger = ?ticket.trigger,
+                    stage = "recreate_failed",
+                    "could not recreate renderer"
+                );
+                ui_policy.lock().finish(ticket);
+            }
+        })
+        .is_err()
+    {
+        policy.lock().finish(ticket);
+    }
 }
 
 #[cfg(windows)]
@@ -289,7 +325,15 @@ fn begin_recreate(
     ticket: Ticket,
     activity: crate::application::updates::activity::ActivityLease<'static>,
 ) -> tauri::Result<()> {
+    let runtime = app.state::<Runtime>();
+    // A manual action or an earlier probe may already own the label until
+    // the Destroyed event. Never overwrite that window's restore plan.
+    if runtime.replacements.lock().contains_key(&ticket.surface) {
+        runtime.policy.lock().finish(ticket);
+        return Ok(());
+    }
     let Some(window) = app.get_webview_window(ticket.surface.label()) else {
+        runtime.policy.lock().finish(ticket);
         return Ok(());
     };
     let mut config = app
@@ -311,6 +355,23 @@ fn begin_recreate(
     let maximized = window.is_maximized()?;
     let size = window.inner_size()?;
     let position = window.outer_position()?;
+    if ticket.trigger == Trigger::DisplayReset {
+        if !runtime.policy.lock().current(ticket) {
+            return Ok(());
+        }
+        if visible || !crate::overlay::idle_for_display_reset(app) {
+            // Retain just the intent. Do not hold an update lease or poll
+            // while the user is recording, choosing a result or previewing.
+            runtime.policy.lock().defer_display_reset(ticket);
+            tracing::info!(
+                event = "webview_recovery",
+                window = "overlay",
+                stage = "display_reset_deferred",
+                "waiting for the indicator to hide"
+            );
+            return Ok(());
+        }
+    }
     config.visible = false;
     config.focus = false;
     let restore = Restore {
@@ -448,15 +509,22 @@ fn complete_recreate(app: &tauri::AppHandle, surface: Surface) {
     {
         crate::overlay::request_visibility(app);
     }
-    tracing::warn!(
-        event = "webview_recovery",
-        window = surface.label(),
-        stage = if result.is_ok() {
-            "recreated"
-        } else {
-            "recreate_failed"
-        },
-        "renderer recovery completed; native services retained"
-    );
+    if result.is_ok() {
+        tracing::info!(
+            event = "webview_recovery",
+            window = surface.label(),
+            stage = "recreated",
+            trigger = ?restore.ticket.trigger,
+            "renderer recovery completed; native services retained"
+        );
+    } else {
+        tracing::warn!(
+            event = "webview_recovery",
+            window = surface.label(),
+            stage = "recreate_failed",
+            trigger = ?restore.ticket.trigger,
+            "could not restore renderer"
+        );
+    }
     runtime.policy.lock().finish(restore.ticket);
 }

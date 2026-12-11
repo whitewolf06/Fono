@@ -18,6 +18,11 @@ impl Snapshot {
     pub fn visible(self) -> bool {
         (self.enabled && self.phase != PipelineState::Idle) || self.pending || self.preview
     }
+
+    #[cfg(any(windows, test))]
+    pub(super) fn idle_for_display_reset(self) -> bool {
+        self.phase == PipelineState::Idle && !self.pending && !self.preview
+    }
 }
 
 fn read(app: &AppHandle) -> Snapshot {
@@ -36,6 +41,15 @@ fn read(app: &AppHandle) -> Snapshot {
 #[cfg(windows)]
 pub(crate) fn requested_visible(app: &AppHandle) -> bool {
     read(app).visible()
+}
+
+#[cfg(windows)]
+pub(crate) fn idle_for_display_reset(app: &AppHandle) -> bool {
+    read(app).idle_for_display_reset()
+        && app
+            .state::<crate::pipeline::Pipeline>()
+            .current_operation()
+            .is_none()
 }
 
 /// Fire-and-forget: callers may hold a session fence, but never wait on the UI.

@@ -2,6 +2,86 @@ use super::*;
 use std::cell::RefCell;
 
 #[test]
+fn display_burst_rebuilds_once_without_taking_the_settings_or_show_probe() {
+    let mut policy = Policy::default();
+    let main = policy.attach(Surface::Settings);
+    let overlay = policy.attach(Surface::Overlay);
+    let settings = policy.request(Surface::Settings, main).unwrap();
+    assert!(policy.request_display_reset(main).is_none());
+    let reset = policy.request_display_reset(overlay).unwrap();
+    assert_eq!(reset.trigger, Trigger::DisplayReset);
+    assert!(policy.request_display_reset(overlay).is_none());
+    let show = policy.request_after_overlay_show().unwrap();
+    policy.finish(show);
+    assert!(policy.current(reset));
+    policy.overlay_hidden();
+    assert!(policy.resume_deferred_reset().is_none());
+    policy.finish(reset);
+    assert!(policy.current(settings));
+    assert!(policy.request_display_reset(overlay).is_some());
+}
+
+#[test]
+fn busy_display_reset_waits_for_hide_and_rechecks_each_new_session() {
+    let mut policy = Policy::default();
+    let overlay = policy.attach(Surface::Overlay);
+    let show = policy.request_after_overlay_show().unwrap();
+    let reset = policy.request_display_reset(overlay).unwrap();
+    policy.defer_display_reset(reset);
+    assert!(policy.current(show));
+    assert!(!policy.current(reset));
+    assert!(policy.request_display_reset(overlay).is_none());
+    policy.overlay_hidden();
+    let next = policy.resume_deferred_reset().unwrap();
+    assert_ne!(reset, next);
+    assert!(policy.resume_deferred_reset().is_none());
+    policy.finish(reset);
+    assert!(policy.current(next));
+    let new_show = policy.request_after_overlay_show().unwrap();
+    policy.defer_display_reset(next);
+    assert!(policy.current(new_show));
+    policy.overlay_hidden();
+    assert!(policy.resume_deferred_reset().is_some());
+}
+
+#[test]
+fn manual_restart_supersedes_queued_or_deferred_display_reset() {
+    for busy in [false, true] {
+        let mut policy = Policy::default();
+        let instance = policy.attach(Surface::Overlay);
+        let reset = policy.request_display_reset(instance).unwrap();
+        if busy {
+            policy.defer_display_reset(reset);
+        }
+        let manual = policy.request_overlay_restart().unwrap();
+        assert!(!policy.current(reset));
+        policy.finish(reset);
+        assert!(policy.request_display_reset(instance).is_none());
+        policy.overlay_hidden();
+        assert!(policy.resume_deferred_reset().is_none());
+        assert!(policy.current(manual));
+    }
+}
+
+#[test]
+fn display_reset_cannot_outlive_its_window_or_shutdown() {
+    let mut policy = Policy::default();
+    let old = policy.attach(Surface::Overlay);
+    let reset = policy.request_display_reset(old).unwrap();
+    policy.defer_display_reset(reset);
+    policy.detach(Surface::Overlay, old);
+    let replacement = policy.attach(Surface::Overlay);
+    assert!(policy.resume_deferred_reset().is_none());
+    assert!(policy.request_display_reset(old).is_none());
+    let current = policy.request_display_reset(replacement).unwrap();
+    policy.defer_display_reset(reset);
+    assert!(policy.current(current));
+    policy.close();
+    assert!(!policy.current(current));
+    assert!(policy.request_display_reset(replacement).is_none());
+}
+
+#[test]
 fn duplicate_notifications_share_one_probe_but_windows_are_independent() {
     let mut policy = Policy::default();
     let main = policy.attach(Surface::Settings);
