@@ -503,6 +503,97 @@ test("native port sends explicit scope/request ID and cancellation remains tied 
   await running;
 });
 
+test("chosen sample changes AI totals and cache identity but leaves vocabulary and dashboard intact", async () => {
+  const demo = state();
+  demo.preferences.trainerScope = "original_text";
+  demo.history = Array.from({ length: 14 }, (_, i) =>
+    entry(String(i), "сроки проекта ".repeat(i + 2), {
+      createdAt: new Date(now - (i + 1) * 60000).toISOString(),
+    }),
+  );
+  demo.history.push(
+    entry("old", "и книга ".repeat(25), { createdAt: "2026-10-03T07:00:00Z" }),
+    entry("private", "секрет секрет", { analyticsIncluded: false }),
+  );
+  const { port } = createMockTrainer(
+    demo,
+    () => now,
+    async () => {},
+  );
+  const initial = await port.getReport(7);
+  const limited = await port.getReport(7, false, 10);
+  assert.equal(limited.snapshot.includedSessions, 14);
+  assert.deepEqual(limited.vocabulary, initial.vocabulary);
+  assert.equal(limited.vocabulary.previousWords, 50);
+  assert.equal(limited.vocabulary.previousUniquePer50, 2);
+  assert.equal(limited.vocabulary.terms[0].sessions, 14);
+  assert.equal(
+    limited.vocabulary.terms.some((t) => t.label === "секрет"),
+    false,
+  );
+  assert.equal(limited.aiContext.metricsOnly.metricsWords, 130);
+  assert.equal(limited.aiContext.configuredShared.availableSessions, 10);
+  assert.notEqual(initial.aiFingerprint, limited.aiFingerprint);
+  const result = await port.analyzePeriod({
+    days: 7,
+    fingerprint: limited.snapshot.fingerprint,
+    sessionLimit: 10,
+    shareText: true,
+  });
+  assert.equal(result.aiSummary.sessionLimit, 10);
+  assert.equal(result.aiSummary.context.metricsSessions, 10);
+  assert.equal(result.aiStale, false);
+  assert.equal((await port.getReport(7)).aiStale, true);
+});
+
+test("native coaching retry sends only an id, then refreshes history", async () => {
+  const calls = [];
+  const port = createNativeTrainer(
+    async (command, args) => {
+      calls.push([command, args]);
+    },
+    async () => {
+      calls.push("history");
+    },
+  );
+  await port.getReport(30, false, 50);
+  await port.retryCoaching("row");
+  assert.deepEqual(calls, [
+    ["get_trainer_report", { days: 30, refresh: false, sessionLimit: 50 }],
+    ["retry_trainer_coaching", { id: "row" }],
+    "history",
+  ]);
+});
+
+test("native coaching maps ready results only on eligible entries without exposing provider errors", () => {
+  const raw = {
+    id: "a",
+    text: "готово",
+    created_at: "2026-10-12T10:00:00Z",
+    original_text: "сначала",
+    analysis_status: "ready",
+    analysis: { findings: [] },
+    recommendation_status: "ready",
+    recommendation: {
+      summary: "хорошо",
+      scope: "original_text",
+      recommendations: [],
+    },
+    recommendation_error: "private",
+  };
+  assert.equal(mapping.historyFromNative(raw).coaching.scope, "original_text");
+  for (const change of [
+    { analytics_included: false },
+    { original_text: null },
+    { analysis_status: "expired" },
+    { recommendation_status: "failed" },
+  ]) {
+    const mapped = mapping.historyFromNative({ ...raw, ...change });
+    assert.equal(mapped.coaching, undefined);
+    assert.equal(JSON.stringify(mapped).includes("private"), false);
+  }
+});
+
 test("native history mapping preserves explicit exclusions and defaults legacy entries to included", () => {
   const raw = {
     id: "a",

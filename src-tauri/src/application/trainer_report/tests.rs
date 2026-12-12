@@ -69,6 +69,7 @@ fn context() -> TrainerAiContext {
 
 fn summary(snapshot_fp: &str) -> TrainerAiSummary {
     TrainerAiSummary {
+        session_limit: None,
         fingerprint: "ai-parameters".into(),
         snapshot_fingerprint: snapshot_fp.into(),
         generated_at: "2026-10-12T12:01:00Z".into(),
@@ -79,11 +80,63 @@ fn summary(snapshot_fp: &str) -> TrainerAiSummary {
         context: Some(context()),
         summary: "privatefixture coaching".into(),
         priorities: vec![TrainerAiPriority {
+            edit: None,
             title: "priority".into(),
             basis: "local pattern counts".into(),
             exercise: "exercise".into(),
         }],
     }
+}
+
+#[test]
+fn sampling_keeps_latest_sources_and_recomputes_daily_counts_and_examples() {
+    let now = Utc::now();
+    let period = Period::new(7, now).unwrap();
+    let settings = settings();
+    let entries: Vec<_> = (0..12)
+        .map(|i| {
+            entry(
+                &format!("source-{i}"),
+                now - Duration::minutes(12 - i),
+                if i < 2 {
+                    "ну ну секрет"
+                } else {
+                    "вот план"
+                },
+            )
+        })
+        .collect();
+    let snapshot = build_snapshot(&entries, period, &settings, now, "fixture".into());
+    let (sample, selected) = ai_sample(&snapshot, &entries, Some(10), &settings).unwrap();
+    assert_eq!(sample.included_sessions, 10);
+    assert_eq!(selected[0].id, "source-2");
+    assert_eq!(sample.total_words, 20);
+    assert_eq!(sample.daily.iter().map(|d| d.words).sum::<u32>(), 20);
+    assert_eq!(sample.counts.repetition, 0);
+    assert_eq!(snapshot.included_sessions, 12);
+    assert!(ai_sample(&snapshot, &entries, Some(3), &settings).is_err());
+}
+
+#[test]
+fn vocabulary_uses_equal_windows_and_distinct_recordings_instead_of_raw_counts() {
+    let now = Utc::now();
+    let entries = [
+        entry("one", now, &"Чертёж чертеж ".repeat(25)),
+        entry("two", now, "Чертеж детали"),
+    ];
+    let before = [entry("old", now, &"чертеж детали ".repeat(25))];
+    let vocab = vocabulary::analyze(&entries, &before);
+    let term = vocab
+        .terms
+        .iter()
+        .find(|item| item.label == "чертеж")
+        .unwrap();
+    assert_eq!((term.count, term.sessions), (51, 2));
+    assert_eq!(term.previous_per_thousand, Some(500.0));
+    assert_eq!(vocab.unique_per_50, Some(1.0));
+    assert_eq!(vocab.previous_unique_per_50, Some(2.0));
+    assert_eq!(serde_json::to_value(&vocab).unwrap()["uniquePer50"], 1.0);
+    assert_eq!(vocabulary::analyze(&entries[1..], &[]).unique_per_50, None);
 }
 
 #[test]
@@ -505,6 +558,8 @@ fn snapshot_and_ai_wire_models_roundtrip_with_the_frontend_camel_case_contract()
     let mut metrics_context = context();
     metrics_context.data_scope = SpeechLlmDataScope::MetricsOnly;
     let report = TrainerReport {
+        vocabulary: Default::default(),
+        ai_session_limit: None,
         snapshot: local.snapshot,
         current_fingerprint: local.current_fingerprint.clone(),
         stale: false,

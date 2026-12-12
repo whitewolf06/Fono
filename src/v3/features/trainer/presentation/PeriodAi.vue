@@ -6,7 +6,9 @@ import {
 
 import { computed, ref, watch } from "vue";
 import { WlBadge, WlButton, WlCard, WlCheckbox } from "@whitelife-core/ui-kit";
-import type { TrainerReport } from "../domain/report";
+import type { TrainerReport, TrainerSampleLimit } from "../domain/report";
+import SelectField from "../../../shared/presentation/SelectField.vue";
+import CoachingEdit from "./CoachingEdit.vue";
 import {
   periodAiDisabledReason,
   periodConsentKey,
@@ -20,7 +22,27 @@ const props = defineProps<{
   cancelling: boolean;
   connectionKey?: string;
 }>();
-const emit = defineEmits<{ analyze: [shareText: boolean]; cancel: [] }>();
+const emit = defineEmits<{
+  analyze: [shareText: boolean];
+  cancel: [];
+  sample: [limit: TrainerSampleLimit];
+}>();
+const limits: TrainerSampleLimit[] = [null, 10, 30, 50, 100];
+function sampleLabel(limit?: TrainerSampleLimit) {
+  return limit
+    ? uiMessage("coach.latest", { count: limit })
+    : uiMessage("coach.all");
+}
+const sampleOptions = computed(() =>
+  limits.map((limit) => ({
+    label: sampleLabel(limit),
+    value: String(limit ?? "all"),
+  })),
+);
+function chooseSample(value: string | number) {
+  const limit = limits.find((item) => String(item ?? "all") === String(value));
+  if (limit !== undefined && !props.busy) emit("sample", limit);
+}
 const shareText = ref(false);
 const configuration = computed(() => props.report.aiConfiguration);
 const aiContext = computed(() =>
@@ -70,6 +92,15 @@ watch(
         <span class="muted">{{ $t("ui.ab71afb97f") }}</span>
         <strong>{{ configuration.profileName || $t("ui.2afc8921e4") }}</strong>
       </p>
+      <SelectField
+        id="trainer-sample"
+        :label="$t('coach.sample')"
+        :hint="$t('coach.sampleHint')"
+        :model-value="String(report.aiSessionLimit ?? 'all')"
+        :options="sampleOptions"
+        :disabled="busy"
+        @update:model-value="chooseSample"
+      />
       <div
         v-if="configuration.dataScope !== 'metrics_only'"
         class="report-sharing"
@@ -82,7 +113,7 @@ watch(
         <p class="muted report-note">
           {{
             configuration.dataScope === "original_text"
-              ? $t("ui.ebfde0a779")
+              ? $t("coach.sharing")
               : $t("ui.bf633d0d30")
           }}
         </p>
@@ -135,6 +166,7 @@ watch(
       </div>
       <p class="summary-text">{{ report.aiSummary.summary }}</p>
       <p class="muted report-note">
+        {{ sampleLabel(report.aiSummary.sessionLimit) }} ·
         {{ $t("ui.3591af7ac5") }} {{ scopeLabels[report.aiSummary.dataScope] }}.
       </p>
       <AiContextSummary
@@ -156,6 +188,10 @@ watch(
             <div>
               <dt>{{ $t("ui.0369683b41") }}</dt>
               <dd>{{ priority.basis }}</dd>
+            </div>
+            <div v-if="priority.edit">
+              <dt>{{ $t("coach.edit") }}</dt>
+              <dd><CoachingEdit :edit="priority.edit" /></dd>
             </div>
             <div>
               <dt>{{ $t("ui.64dd4b27bb") }}</dt>

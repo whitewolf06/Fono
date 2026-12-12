@@ -247,6 +247,10 @@ export function createMockWorkspace(): Workspace {
           entry.analysisReady = true;
         }
         entry.analyticsIncluded = included;
+        if (!included) {
+          delete entry.coaching;
+          delete entry.coachingStatus;
+        }
         if (!included && entry.metadata) delete entry.metadata.speechTiming;
         trainer.invalidate();
       },

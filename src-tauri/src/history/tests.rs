@@ -13,6 +13,67 @@ use super::{
 };
 
 #[test]
+fn interrupted_coaching_requires_explicit_retry_and_respects_exclusion() {
+    let directory = TestDirectory::new();
+    let repository = directory.repository();
+    let mut settings = crate::types::Settings {
+        history_enabled: true,
+        analytics_enabled: true,
+        speech_trainer_enabled: true,
+        ..Default::default()
+    };
+    settings.speech_analysis_llm.enabled = true;
+    repository.maintain(&settings).unwrap();
+    let mut entry = entry_with_analytics(Utc::now());
+    entry.recommendation_status = DictationAnalysisStatus::Pending;
+    repository.append(entry, true, 30).unwrap();
+    repository
+        .complete_analysis(
+            "entry",
+            crate::speech_metrics::analyze_russian_speech("original text"),
+        )
+        .unwrap();
+    repository.interrupt_pending_coaching().unwrap();
+    assert!(repository
+        .recommendation_input("entry", &settings)
+        .unwrap()
+        .is_none());
+    assert!(repository.retry_coaching("entry", &settings).unwrap());
+    assert!(!repository.retry_coaching("entry", &settings).unwrap());
+    let (_, _, identity) = repository
+        .recommendation_input("entry", &settings)
+        .unwrap()
+        .unwrap();
+    assert!(!repository
+        .complete_recommendation_if_current(
+            "entry",
+            &identity,
+            crate::llm::SpeechLlmRecommendation {
+                scope: None,
+                summary: "late answer".into(),
+                recommendations: vec![]
+            },
+            &settings,
+            || true,
+        )
+        .unwrap());
+    assert!(repository
+        .recommendation_input("entry", &settings)
+        .unwrap()
+        .is_some());
+    repository
+        .set_analytics_included("entry", false, &settings)
+        .unwrap();
+    assert!(!repository
+        .mark_recommendation_failed_if_current("entry", &identity, "test", &settings)
+        .unwrap());
+    assert!(!repository.retry_coaching("entry", &settings).unwrap());
+    let saved = repository.list(true, 30).unwrap();
+    assert_eq!(saved[0].text, "final text");
+    assert!(saved[0].recommendation.is_none());
+}
+
+#[test]
 fn generated_ids_do_not_collide_within_a_process() {
     let ids: HashSet<_> = (0..1_000).map(|_| next_id()).collect();
     assert_eq!(ids.len(), 1_000);

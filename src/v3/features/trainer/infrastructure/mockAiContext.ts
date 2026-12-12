@@ -1,5 +1,6 @@
 import type { Dictation } from "../../../shared/domain/contracts";
 import type { TrainerAiContext, TrainerSnapshot } from "../domain/report";
+import { mockVocabulary } from "./mockVocabulary";
 
 // Browser demonstration only. Native preflight comes from the exact Rust payload builder.
 const limits = {
@@ -73,7 +74,8 @@ export function buildMockAiContext(
     },
     counts: snapshot.counts,
     density: snapshot.density,
-    daily: snapshot.daily,
+    daily: snapshot.daily.map(({ speechTiming: _timing, ...day }) => day),
+    speechTiming: snapshot.speechTiming ?? undefined,
     patternRanks: ranks,
     ...(dataScope !== "metrics_only" ? { findings } : {}),
     ...(dataScope === "original_text" ? { textSample } : {}),
@@ -114,7 +116,31 @@ export function buildMockAiContext(
   );
   const sharedOriginals: { id: string; text: string; original: string }[] = [];
   if (dataScope === "original_text") {
-    for (const source of orderedSources.slice(0, limits.maxSharedSessions)) {
+    const vocabulary = mockVocabulary(orderedSources, [])
+      .terms.filter((term) => term.sessions >= 2)
+      .slice(0, 12)
+      .map(({ label, sessions, count }) => ({ label, sessions, count }));
+    if (
+      vocabulary.length &&
+      encoder.encode(JSON.stringify({ ...payload, vocabulary })).length <=
+        payloadByteLimit
+    )
+      Object.assign(payload, { vocabulary });
+    const size = Math.min(orderedSources.length, limits.maxSharedSessions);
+    for (let i = 0; i < size; i++) {
+      const source =
+        orderedSources[
+          Math.floor((i * (orderedSources.length - 1)) / Math.max(1, size - 1))
+        ];
+      const remaining = size - i - 1;
+      const target =
+        payloadByteLimit -
+        Math.min(
+          256 * remaining,
+          Math.floor(
+            ((payloadByteLimit - bytes()) * remaining) / (remaining + 1),
+          ),
+        );
       const original = source.original ?? "";
       let low = 0;
       let high = Math.min(characters(original), limits.maxCharactersPerSession);
@@ -126,7 +152,7 @@ export function buildMockAiContext(
           original,
           middle,
         );
-        if (bytes() <= payloadByteLimit) low = middle;
+        if (bytes() <= target) low = middle;
         else high = middle - 1;
       }
       const text = prefix(original, low);

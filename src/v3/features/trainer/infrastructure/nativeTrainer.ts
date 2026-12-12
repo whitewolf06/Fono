@@ -15,8 +15,16 @@ export function createNativeTrainer(
   let active: string | null = null;
   return {
     onDayChange: observeTrainerDay,
-    getReport: (days, refresh = false) =>
-      call<TrainerReport>("get_trainer_report", { days, refresh }),
+    getReport: (days, refresh = false, sessionLimit = null) =>
+      call<TrainerReport>("get_trainer_report", {
+        days,
+        refresh,
+        ...(sessionLimit ? { sessionLimit } : {}),
+      }),
+    async retryCoaching(id) {
+      await call("retry_trainer_coaching", { id });
+      await readHistory();
+    },
     async analyzePeriod(input) {
       if (active) throw new Error(uiMessage("ui.b89d072164"));
       const requestId = newId();

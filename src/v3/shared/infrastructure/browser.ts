@@ -66,6 +66,7 @@ const persistedKeys: (keyof Preferences)[] = [
   "analyticsConsent",
   "retentionDays",
   "trainerAiEnabled",
+  "trainerAutomatic",
   "trainerProfile",
   "trainerModel",
   "trainerScope",

@@ -78,20 +78,38 @@ pub(crate) fn ai_fingerprint(
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
+fn selected_fingerprint(
+    snapshot: &str,
+    settings: &Settings,
+    scope: SpeechLlmDataScope,
+    limit: Option<u32>,
+) -> AppResult<String> {
+    match limit {
+        Some(n) => ai_fingerprint(&format!("{snapshot}/latest/{n}"), settings, scope),
+        None => ai_fingerprint(snapshot, settings, scope),
+    }
+}
+
 pub(crate) fn report(
     repository: &crate::history::HistoryRepository,
     days: u32,
     refresh: bool,
     settings: &Settings,
+    session_limit: Option<u32>,
 ) -> AppResult<TrainerReport> {
-    let (state, sources) = trainer_report::get_with_sources(repository, days, refresh, settings)?;
+    let (state, all_sources, previous) =
+        trainer_report::get_with_sources(repository, days, refresh, settings)?;
+    let vocabulary = trainer_report::vocabulary::analyze(&all_sources, &previous);
+    let (selected, sources) =
+        trainer_report::ai_sample(&state.snapshot, &all_sources, session_limit, settings)?;
     let configuration = configuration(settings);
     let scope = state
         .ai_summary
         .as_ref()
         .map(|summary| summary.data_scope)
         .unwrap_or(SpeechLlmDataScope::MetricsOnly);
-    let ai_fingerprint = ai_fingerprint(&state.current_fingerprint, settings, scope)?;
+    let ai_fingerprint =
+        selected_fingerprint(&state.current_fingerprint, settings, scope, session_limit)?;
     let ai_stale = state
         .ai_summary
         .as_ref()
@@ -108,7 +126,7 @@ pub(crate) fn report(
         Some("Подтвердите передачу выбранных данных в облако в настройках")
     } else if state.snapshot.included_sessions == 0 {
         Some("В выбранном периоде нет готовых включённых диктовок")
-    } else if state.snapshot.insufficient_data {
+    } else if selected.insufficient_data {
         Some("Для ИИ-отчёта нужны минимум 3 готовые диктовки и 100 слов")
     } else {
         None
@@ -117,20 +135,18 @@ pub(crate) fn report(
         None
     } else {
         Some(TrainerAiContextPreflight {
-            metrics_only: payload::prepare(
-                &state.snapshot,
-                &sources,
-                SpeechLlmDataScope::MetricsOnly,
-            )?
-            .context,
+            metrics_only: payload::prepare(&selected, sources, SpeechLlmDataScope::MetricsOnly)?
+                .context,
             configured_shared: if configuration.data_scope == SpeechLlmDataScope::MetricsOnly {
                 None
             } else {
-                Some(payload::prepare(&state.snapshot, &sources, configuration.data_scope)?.context)
+                Some(payload::prepare(&selected, sources, configuration.data_scope)?.context)
             },
         })
     };
     Ok(TrainerReport {
+        vocabulary,
+        ai_session_limit: session_limit,
         snapshot: state.snapshot,
         current_fingerprint: state.current_fingerprint,
         stale: state.stale,
@@ -242,6 +258,7 @@ pub(crate) async fn analyze(
     fingerprint: String,
     share_text: bool,
     request_id: String,
+    session_limit: Option<u32>,
 ) -> AppResult<TrainerReport> {
     let lease = activity::lease()?;
     let state = app.state::<AppState>();
@@ -253,7 +270,13 @@ pub(crate) async fn analyze(
             requests::source_epoch(),
         )
     };
-    let current = report(&crate::history::for_app(&app), days, false, &settings)?;
+    let current = report(
+        &crate::history::for_app(&app),
+        days,
+        false,
+        &settings,
+        session_limit,
+    )?;
     if current.stale || current.current_fingerprint != fingerprint {
         return Err(AppError::Cancelled(
             "Данные периода изменились. Обновите локальный отчёт".into(),
@@ -263,7 +286,7 @@ pub(crate) async fn analyze(
         return Err(AppError::Config(reason));
     }
     let scope = effective_scope(&settings, share_text);
-    let identity = ai_fingerprint(&fingerprint, &settings, scope)?;
+    let identity = selected_fingerprint(&fingerprint, &settings, scope, session_limit)?;
     // Scope is part of identity: changing the explicit text choice can create a
     // new report, while an identical snapshot/configuration reuses the saved one.
     if current
@@ -271,7 +294,13 @@ pub(crate) async fn analyze(
         .as_ref()
         .is_some_and(|summary| summary.fingerprint == identity)
     {
-        return report(&crate::history::for_app(&app), days, false, &settings);
+        return report(
+            &crate::history::for_app(&app),
+            days,
+            false,
+            &settings,
+            session_limit,
+        );
     }
 
     // The detached job owns admission until its HTTP future and local commit
@@ -283,7 +312,9 @@ pub(crate) async fn analyze(
         &fingerprint,
         &settings,
     )?;
-    let prepared = payload::prepare(&snapshot, &sources, scope)?;
+    let (selected, chosen) =
+        trainer_report::ai_sample(&snapshot, &sources, session_limit, &settings)?;
+    let prepared = payload::prepare(&selected, chosen, scope)?;
     let input = prepared.input;
     let context = prepared.context;
     let profile = settings
@@ -314,46 +345,61 @@ pub(crate) async fn analyze(
             _ = requests::changed_since(epoch) => return Err(AppError::Cancelled("Данные или настройки изменились. Повторите анализ после обновления".into())),
             result = client.analyze_speech_period(&input) => result?,
         };
-        request.commit(|| {
-            let state = app.state::<AppState>();
-            let settings = state.settings.lock();
-            if state.settings_revision() != settings_revision
-                || requests::source_epoch() != epoch
-                || ai_fingerprint(&fingerprint, &settings, scope)? != identity
-            {
-                return Err(AppError::Cancelled(
-                    "Данные или настройки изменились. Результат не сохранён".into(),
-                ));
-            }
-            let summary = TrainerAiSummary {
-                fingerprint: identity,
-                snapshot_fingerprint: fingerprint.clone(),
-                generated_at: chrono::Utc::now().to_rfc3339(),
-                profile_id,
-                profile_name,
-                model,
-                data_scope: scope,
-                context: Some(context),
-                summary: result.summary,
-                priorities: result
-                    .priorities
-                    .into_iter()
-                    .map(|item| TrainerAiPriority {
-                        title: item.title,
-                        basis: item.basis,
-                        exercise: item.exercise,
-                    })
-                    .collect(),
-            };
-            trainer_report::save_ai(
-                &crate::history::for_app(&app),
-                days,
-                &fingerprint,
-                summary,
-                &settings,
-            )?;
-            report(&crate::history::for_app(&app), days, false, &settings)
+        tauri::async_runtime::spawn_blocking(move || {
+            let _commit_lease = _lease;
+            request.commit(|| {
+                let state = app.state::<AppState>();
+                let settings = state.settings.lock();
+                if state.settings_revision() != settings_revision
+                    || requests::source_epoch() != epoch
+                    || selected_fingerprint(&fingerprint, &settings, scope, session_limit)?
+                        != identity
+                {
+                    return Err(AppError::Cancelled(
+                        "Данные или настройки изменились. Результат не сохранён".into(),
+                    ));
+                }
+                let summary = TrainerAiSummary {
+                    session_limit,
+                    fingerprint: identity,
+                    snapshot_fingerprint: fingerprint.clone(),
+                    generated_at: chrono::Utc::now().to_rfc3339(),
+                    profile_id,
+                    profile_name,
+                    model,
+                    data_scope: scope,
+                    context: Some(context),
+                    summary: result.summary,
+                    priorities: result
+                        .priorities
+                        .into_iter()
+                        .map(|item| TrainerAiPriority {
+                            edit: item.edit,
+                            title: item.title,
+                            basis: item.basis,
+                            exercise: item.exercise,
+                        })
+                        .collect(),
+                };
+                trainer_report::save_ai(
+                    &crate::history::for_app(&app),
+                    days,
+                    &fingerprint,
+                    summary,
+                    &settings,
+                )?;
+                drop(settings);
+                report(
+                    &crate::history::for_app(&app),
+                    days,
+                    false,
+                    &state.settings(),
+                    session_limit,
+                )
+            })
         })
+        .await
+        .map_err(|_| AppError::Internal("Не удалось сохранить отчёт".into()))?
     });
     task.await
         .map_err(|_| AppError::Internal("Не удалось завершить анализ отчёта".into()))?
@@ -399,6 +445,7 @@ mod tests {
             }],
             speech_analysis_llm: SpeechLlmAssignment {
                 enabled: true,
+                automatic: true,
                 profile_id: Some("trainer".into()),
                 model: None,
                 data_scope: SpeechLlmDataScope::OriginalText,

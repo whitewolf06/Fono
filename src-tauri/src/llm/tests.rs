@@ -1,4 +1,25 @@
 use super::*;
+
+#[test]
+fn coach_only_quotes_text_seen_in_the_current_request() {
+    let suggestion = |quote: &str, sources: &[&str]| {
+        let mut edit = Some(CoachingEdit {
+            quote: quote.into(),
+            alternative: "Уточним срок".into(),
+        });
+        speech::ground_edit(&mut edit, sources);
+        edit
+    };
+    let texts = ["Давайте уточним дату", "Договорились"];
+    assert_eq!(
+        suggestion("  уточним дату ", &texts).unwrap().quote,
+        "уточним дату"
+    );
+    assert!(suggestion("придуманная цитата", &texts).is_none());
+    assert!(suggestion("уточним дату", &[]).is_none());
+    assert!(suggestion("дату Договорились", &texts).is_none());
+    assert!(suggestion("Уточним срок", &["Уточним срок"]).is_none());
+}
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::thread;
@@ -242,6 +263,42 @@ fn analyze_period_with_completion(
     );
     let client = LlmClient::new(base_url, Some("fixture-model".into()), None);
     run_async(client.analyze_speech_period(r#"{"period":{"days":90}}"#))
+}
+
+#[test]
+fn coaching_http_result_is_bound_to_the_actual_scope_and_submitted_words() {
+    use crate::types::SpeechLlmDataScope;
+    let text = "Давайте уточним дату";
+    let analysis = crate::speech_metrics::analyze_russian_speech(text);
+    let answer = serde_json::json!({
+        "scope":"original_text",
+        "summary":"Просьба понятна.",
+        "recommendations":[{
+            "title":"Сократите вступление", "observation":"Просьба уже ясна.",
+            "exercise":"Начните с действия.",
+            "edit":{"quote":"Давайте уточним дату","alternative":"Уточним дату"}
+        }]
+    });
+    for (original, scope, has_edit) in [
+        (None, SpeechLlmDataScope::MetricsOnly, false),
+        (
+            Some("Другой текст"),
+            SpeechLlmDataScope::OriginalText,
+            false,
+        ),
+        (Some(text), SpeechLlmDataScope::OriginalText, true),
+    ] {
+        let body = serde_json::json!({"choices":[{"message":{"content":answer.to_string()}}]});
+        let base_url = test_server(
+            "200 OK",
+            "application/json",
+            serde_json::to_vec(&body).unwrap(),
+        );
+        let client = LlmClient::new(base_url, Some("fixture-model".into()), None);
+        let result = run_async(client.analyze_speech(&analysis, None, original)).unwrap();
+        assert_eq!(result.scope, Some(scope));
+        assert_eq!(result.recommendations[0].edit.is_some(), has_edit);
+    }
 }
 
 #[test]

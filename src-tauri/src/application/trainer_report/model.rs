@@ -90,6 +90,8 @@ pub struct TrainerAiPriority {
     pub title: String,
     pub basis: String,
     pub exercise: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<crate::llm::CoachingEdit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +139,8 @@ pub struct TrainerAiContextPreflight {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrainerAiSummary {
+    #[serde(default)]
+    pub session_limit: Option<u32>,
     pub fingerprint: String,
     pub snapshot_fingerprint: String,
     pub generated_at: String,
@@ -166,6 +170,10 @@ pub struct TrainerAiConfiguration {
 #[serde(rename_all = "camelCase")]
 pub struct TrainerReport {
     pub snapshot: TrainerSnapshot,
+    #[serde(default)]
+    pub vocabulary: super::vocabulary::Vocabulary,
+    #[serde(default)]
+    pub ai_session_limit: Option<u32>,
     pub current_fingerprint: String,
     pub stale: bool,
     pub ai_fingerprint: String,

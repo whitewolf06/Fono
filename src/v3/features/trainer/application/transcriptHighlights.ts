@@ -36,6 +36,29 @@ interface HighlightRange {
   title: string;
 }
 
+/** Use the same word boundaries as speech_metrics::normalized_words.
+ * Keep the excerpt in memory and preserve the spelling in the recording. */
+export function vocabularyExample(text: string, label: string) {
+  const normalize = (word: string) => word.toLowerCase().replaceAll("ё", "е");
+  const target = normalize(label).split(" ");
+  const words = Array.from(text.matchAll(/\p{Alphabetic}+/gu));
+  const index = words.findIndex((_, i) =>
+    target.every((word, n) => normalize(words[i + n]?.[0] ?? "") === word),
+  );
+  if (index < 0) return null;
+  const start = words[index].index;
+  const last = words[index + target.length - 1];
+  const end = last.index + last[0].length;
+  const left = words[Math.max(0, index - 4)].index;
+  const right = words[index + target.length + 4]?.index ?? text.length;
+  if (right - left > 180) return null;
+  return {
+    before: (left ? "… " : "") + text.slice(left, start),
+    match: text.slice(start, end),
+    after: text.slice(end, right).trimEnd() + (right < text.length ? "…" : ""),
+  };
+}
+
 /** Present only saved finding examples; do not run or extend speech rules. */
 export function transcriptHighlights(
   text: string,

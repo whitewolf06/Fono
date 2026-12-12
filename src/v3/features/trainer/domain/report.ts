@@ -1,4 +1,33 @@
 export type TrainerPeriod = 7 | 30 | 90;
+export type TrainerSampleLimit = 10 | 30 | 50 | 100 | null;
+export interface CoachingEdit {
+  quote: string;
+  alternative: string;
+}
+export interface SessionCoaching {
+  scope?: TrainerAiConfiguration["dataScope"] | null;
+  summary: string;
+  recommendations: {
+    title: string;
+    observation: string;
+    edit?: CoachingEdit | null;
+    exercise: string;
+  }[];
+}
+export interface Vocabulary {
+  previousSessions: number;
+  previousWords: number;
+  uniquePer50: number | null;
+  previousUniquePer50: number | null;
+  terms: {
+    label: string;
+    count: number;
+    sessions: number;
+    perThousand: number;
+    previousPerThousand: number | null;
+    sessionId: string;
+  }[];
+}
 export type TrainerFindingKind =
   "filler" | "repetition" | "self_correction" | "unfinished";
 
@@ -59,6 +88,7 @@ export interface TrainerSpeechTiming {
   maxPauseMs: number;
 }
 export interface TrainerAiSummary {
+  sessionLimit?: TrainerSampleLimit;
   fingerprint: string;
   snapshotFingerprint: string;
   generatedAt: string;
@@ -68,7 +98,12 @@ export interface TrainerAiSummary {
   dataScope: "metrics_only" | "findings" | "original_text";
   context?: TrainerAiContext | null;
   summary: string;
-  priorities: { title: string; basis: string; exercise: string }[];
+  priorities: {
+    title: string;
+    basis: string;
+    exercise: string;
+    edit?: CoachingEdit | null;
+  }[];
 }
 export interface TrainerAiContext {
   dataScope: TrainerAiSummary["dataScope"];
@@ -108,6 +143,8 @@ export interface TrainerAiConfiguration {
   dataScope: "metrics_only" | "findings" | "original_text";
 }
 export interface TrainerReport {
+  vocabulary?: Vocabulary;
+  aiSessionLimit?: TrainerSampleLimit;
   snapshot: TrainerSnapshot;
   currentFingerprint: string;
   stale: boolean;
@@ -122,6 +159,7 @@ export interface TrainerReport {
   } | null;
 }
 export interface TrainerPeriodAnalysis {
+  sessionLimit?: TrainerSampleLimit;
   days: TrainerPeriod;
   fingerprint: string;
   shareText: boolean;

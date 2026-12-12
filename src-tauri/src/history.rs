@@ -415,7 +415,7 @@ impl HistoryRepository {
         }
         entry.recommendation_status = DictationAnalysisStatus::Failed;
         entry.recommendation_error = Some(reason.to_owned());
-        self.persist_entries(&mut store, &entries, false)?;
+        self.persist_with_privacy(&mut store, &entries, PrivacyWrite::Coaching)?;
         Ok(true)
     }
 

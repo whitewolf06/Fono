@@ -5,14 +5,21 @@ import {
 } from "../../../shared/domain/messages";
 
 import { computed } from "vue";
+import type { Dictation } from "../../../shared/domain/contracts";
 import { WlCard, WlTabs } from "@whitelife-core/ui-kit";
-import type { TrainerReport, TrainerTerm } from "../domain/report";
+import type {
+  TrainerReport,
+  TrainerTerm,
+  TrainerSampleLimit,
+} from "../domain/report";
+import VocabularyPanel from "./VocabularyPanel.vue";
 import DailyChart from "./DailyChart.vue";
 import PeriodReportSummary from "./PeriodReportSummary.vue";
 import PeriodTerms from "./PeriodTerms.vue";
 import PeriodAi from "./PeriodAi.vue";
 const props = defineProps<{
   report: TrainerReport;
+  entries: Dictation[];
   loading: boolean;
   analyzing: boolean;
   cancelling: boolean;
@@ -26,6 +33,8 @@ const emit = defineEmits<{
   analyze: [shareText: boolean];
   cancel: [];
   selectTerm: [term: TrainerTerm];
+  selectRecording: [id: string];
+  sample: [limit: TrainerSampleLimit];
 }>();
 const busy = computed(
   () => props.loading || props.analyzing || props.cancelling,
@@ -44,6 +53,7 @@ const tabs = computed(() => [
     },
     count: props.report.snapshot.includedSessions,
   },
+  { key: "trainer-vocabulary", label: uiMessage("coach.vocabulary") },
   {
     key: "trainer-ai",
     label: props.analyzing
@@ -108,6 +118,12 @@ const tabsPt = {
         <slot name="dictations" />
       </section>
 
+      <VocabularyPanel
+        v-if="view === 'trainer-vocabulary'"
+        :report="report"
+        :entries="entries"
+        @select="emit('selectRecording', $event)"
+      />
       <PeriodAi
         v-show="view === 'trainer-ai'"
         :report="report"
@@ -116,6 +132,7 @@ const tabsPt = {
         :cancelling="cancelling"
         :connection-key="connectionKey"
         @analyze="emit('analyze', $event)"
+        @sample="emit('sample', $event)"
         @cancel="emit('cancel')"
       />
     </div>

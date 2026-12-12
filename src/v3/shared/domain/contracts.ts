@@ -115,6 +115,7 @@ export interface Preferences {
   analyticsConsent: boolean;
   retentionDays: number;
   trainerAiEnabled: boolean;
+  trainerAutomatic: boolean;
   trainerModel: string;
   trainerProfile: string;
   trainerScope: "metrics_only" | "findings" | "original_text";
@@ -141,6 +142,8 @@ export interface Dictation {
   }[];
   analysisReady?: boolean;
   analysisStatus?: "disabled" | "pending" | "ready" | "failed" | "expired";
+  coachingStatus?: Dictation["analysisStatus"];
+  coaching?: import("../../features/trainer/domain/report").SessionCoaching;
   id: string;
   createdAt: string;
   text: string;
@@ -317,10 +320,12 @@ export interface HistoryPort {
   clear(): void;
 }
 export interface TrainerPort {
+  retryCoaching(id: string): Promise<void>;
   onDayChange?(handler: () => void): () => void;
   getReport(
     days: import("../../features/trainer/domain/report").TrainerPeriod,
     refresh?: boolean,
+    sessionLimit?: import("../../features/trainer/domain/report").TrainerSampleLimit,
   ): Promise<import("../../features/trainer/domain/report").TrainerReport>;
   analyzePeriod(
     input: import("../../features/trainer/domain/report").TrainerPeriodAnalysis,

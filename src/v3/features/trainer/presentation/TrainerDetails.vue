@@ -8,6 +8,7 @@ import { translateAuthored } from "../../../shared/domain/messages";
 import { computed } from "vue";
 import type { Dictation } from "../../../shared/domain/contracts";
 import TrainerTranscript from "./TrainerTranscript.vue";
+import SessionCoaching from "./SessionCoaching.vue";
 import { engineNames } from "../../../shared/domain/speechModels";
 import AppIcon from "../../../shared/presentation/AppIcon.vue";
 import { analyze } from "../domain/analysis";
@@ -157,6 +158,17 @@ function markerTitle(segment: TranscriptHighlight): string {
         </div>
       </dl>
     </TrainerTranscript>
+    <SessionCoaching
+      v-if="
+        entry.original &&
+        entry.analyticsIncluded !== false &&
+        (entry.coachingStatus === 'pending' ||
+          entry.coachingStatus === 'failed' ||
+          entry.coachingStatus === 'ready')
+      "
+      :key="entry.id"
+      :entry="entry"
+    />
   </article>
 </template>
 

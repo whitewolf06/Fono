@@ -403,6 +403,7 @@ export const relocatedSettings: Record<string, Section> = {
   trainerProfile: "connections",
   trainerScope: "connections",
   trainerAiEnabled: "connections",
+  trainerAutomatic: "connections",
   cloudConsent: "connections",
   "wake-samples": "diagnostics",
 };

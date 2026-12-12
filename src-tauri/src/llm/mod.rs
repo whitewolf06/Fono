@@ -16,7 +16,7 @@ use speech::{
     parse_period_recommendation, parse_speech_recommendation, SpeechAnalysisRequest,
     SpeechNumericMetrics, PERIOD_SPEECH_SYSTEM_PROMPT, SPEECH_ANALYSIS_SYSTEM_PROMPT,
 };
-pub use speech::{SpeechLlmRecommendation, SpeechLlmRecommendationItem};
+pub use speech::{CoachingEdit, SpeechLlmRecommendation, SpeechLlmRecommendationItem};
 
 use once_cell::sync::Lazy;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -311,7 +311,20 @@ impl LlmClient {
             ChatOutput::Json,
         );
         let content = response_content(self.send_chat(request).await?)?;
-        parse_speech_recommendation(&content, findings.map_or(0, |items| items.len()))
+        let mut result =
+            parse_speech_recommendation(&content, findings.map_or(0, |items| items.len()))?;
+        use crate::types::SpeechLlmDataScope;
+        result.scope = Some(if original_text.is_some() {
+            SpeechLlmDataScope::OriginalText
+        } else if findings.is_some() {
+            SpeechLlmDataScope::Findings
+        } else {
+            SpeechLlmDataScope::MetricsOnly
+        });
+        for item in &mut result.recommendations {
+            speech::ground_edit(&mut item.edit, original_text.as_slice());
+        }
+        Ok(result)
     }
 
     pub(crate) async fn analyze_speech_period(
@@ -339,7 +352,18 @@ impl LlmClient {
         if reached_limit && report.is_err() {
             return Err(AppError::Llm("ИИ вернул неполный отчёт за период".into()));
         }
-        report
+        let mut report = report?;
+        let payload: serde_json::Value = serde_json::from_str(input)?;
+        let excerpts: Vec<_> = payload["textSample"]["originalTexts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        for priority in &mut report.priorities {
+            speech::ground_edit(&mut priority.edit, &excerpts);
+        }
+        Ok(report)
     }
 
     async fn chat(

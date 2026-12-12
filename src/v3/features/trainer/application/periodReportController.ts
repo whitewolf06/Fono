@@ -1,9 +1,14 @@
 import { message as uiMessage } from "../../../shared/domain/messages";
 import type { TrainerPort } from "../../../shared/domain/contracts";
-import type { TrainerPeriod, TrainerReport } from "../domain/report";
+import type {
+  TrainerPeriod,
+  TrainerReport,
+  TrainerSampleLimit,
+} from "../domain/report";
 
 export interface PeriodReportViewState {
   days: TrainerPeriod;
+  sessionLimit: TrainerSampleLimit;
   report: TrainerReport | null;
   loading: boolean;
   analyzing: boolean;
@@ -14,6 +19,7 @@ export interface PeriodReportViewState {
 export function initialPeriodReportState(): PeriodReportViewState {
   return {
     days: 7,
+    sessionLimit: null,
     report: null,
     loading: false,
     analyzing: false,
@@ -29,6 +35,7 @@ export function periodConsentKey(
   const configuration = report.aiConfiguration;
   return JSON.stringify([
     report.snapshot.fingerprint,
+    report.aiSessionLimit ?? null,
     connectionKey,
     configuration.enabled,
     configuration.profileId,
@@ -98,7 +105,7 @@ export function createPeriodReportController(
     try {
       await cancelled;
       if (!current(ticket)) return;
-      const report = await port.getReport(days, refresh);
+      const report = await port.getReport(days, refresh, state.sessionLimit);
       if (current(ticket)) state.report = report;
     } catch (error) {
       if (current(ticket)) state.error = message(error);
@@ -114,6 +121,15 @@ export function createPeriodReportController(
     await load();
   }
 
+  async function setLimit(limit: TrainerSampleLimit) {
+    if (disposed || state.sessionLimit === limit) return;
+    state.sessionLimit = limit;
+    await load();
+    if (!state.loading && state.report && state.sessionLimit === limit) {
+      state.sessionLimit = state.report.aiSessionLimit ?? null;
+    }
+  }
+
   async function analyze(shareText: boolean) {
     const report = state.report;
     if (
@@ -122,6 +138,7 @@ export function createPeriodReportController(
       state.analyzing ||
       state.cancelling ||
       !report ||
+      (report.aiSessionLimit ?? null) !== state.sessionLimit ||
       periodAiDisabledReason(report, shareText)
     )
       return;
@@ -135,6 +152,7 @@ export function createPeriodReportController(
       const result = await port.analyzePeriod({
         days,
         fingerprint: report.snapshot.fingerprint,
+        ...(state.sessionLimit ? { sessionLimit: state.sessionLimit } : {}),
         shareText,
       });
       if (current(ticket)) state.report = result;
@@ -142,7 +160,7 @@ export function createPeriodReportController(
       if (current(ticket)) {
         state.error = message(error);
         try {
-          const latest = await port.getReport(days, false);
+          const latest = await port.getReport(days, false, state.sessionLimit);
           if (current(ticket)) state.report = latest;
         } catch {
           // Keep the original AI error and the last usable local snapshot.
@@ -182,5 +200,5 @@ export function createPeriodReportController(
     await cancelRequest(true).catch(() => undefined);
   }
 
-  return { load, setPeriod, analyze, cancel, clear, dispose };
+  return { load, setPeriod, setLimit, analyze, cancel, clear, dispose };
 }

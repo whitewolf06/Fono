@@ -200,6 +200,40 @@ test("a slow previous period cannot replace the selected period", async () => {
   assert.equal(state.loading, false);
 });
 
+test("sample changes invalidate text consent, ignore stale previews and never start the model", async () => {
+  const initial = report("one");
+  const state = { ...ui.initialPeriodReportState(), report: initial };
+  const first = deferred(),
+    calls = [];
+  const controller = ui.createPeriodReportController(
+    {
+      getReport: async (_days, _refresh, limit) =>
+        limit === 10 ? first.promise : report("one", { aiSessionLimit: limit }),
+      cancelPeriod: async () => {},
+      analyzePeriod: async (request) => {
+        calls.push(request);
+        return state.report;
+      },
+    },
+    state,
+  );
+  const slow = controller.setLimit(10);
+  await tick();
+  await controller.setLimit(50);
+  first.resolve(report("one", { aiSessionLimit: 10 }));
+  await slow;
+  assert.equal(state.report.aiSessionLimit, 50);
+  assert.notEqual(
+    ui.periodConsentKey(initial),
+    ui.periodConsentKey(state.report),
+  );
+  assert.equal(calls.length, 0);
+  await controller.analyze(false);
+  assert.deepEqual(calls, [
+    { days: 7, fingerprint: "one", sessionLimit: 50, shareText: false },
+  ]);
+});
+
 test("an ordinary source read retains the snapshot while an explicit refresh rebuilds it", async () => {
   const rebuilt = deferred();
   const calls = [];

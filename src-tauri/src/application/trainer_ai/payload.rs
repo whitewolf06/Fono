@@ -7,7 +7,7 @@ use crate::{
 use serde_json::{json, Value};
 use std::{collections::HashSet, sync::OnceLock};
 
-pub(crate) const PROMPT_VERSION: &str = "trainer-period-ai-2";
+pub(crate) const PROMPT_VERSION: &str = "trainer-period-ai-3";
 pub(crate) const MAX_PAYLOAD_BYTES: usize = 32_768;
 pub(crate) const MAX_PATTERNS: usize = 40;
 pub(crate) const MAX_EXAMPLES_PER_PATTERN: usize = 2;
@@ -125,11 +125,21 @@ pub(crate) fn prepare(
             "sufficientSample": !snapshot.insufficient_data,
             "rankedPatternsIncluded": ranks.len(), "rankedPatternsTotal": snapshot.terms.len(),
             "contextByteLimit": MAX_PAYLOAD_BYTES,
-            "confidenceLimit": "Local text heuristics; transcription accuracy and causes are not established. Examples and original texts may be omitted or shortened by Fono limits; aggregate counts cover the whole included period."
+            "confidenceLimit": "Local text heuristics; transcription accuracy and causes are not established. Examples and original texts may be omitted or shortened by Fono limits; aggregate counts cover the selected recordings."
         },
         "counts": snapshot.counts, "density": snapshot.density,
         "daily": snapshot.daily, "patternRanks": ranks
     });
+    // Keep the full daily counts even for a dense 90-day report. Per-day
+    // timing duplicates the aggregate and can exhaust the text budget.
+    if let Some(timing) = &snapshot.speech_timing {
+        payload["speechTiming"] = json!(timing);
+    }
+    if let Some(days) = payload["daily"].as_array_mut() {
+        for day in days.iter_mut().filter_map(Value::as_object_mut) {
+            day.remove("speechTiming");
+        }
+    }
     let shared = scope != SpeechLlmDataScope::MetricsOnly;
     if shared {
         payload["findings"] = json!([]);
@@ -236,6 +246,22 @@ pub(crate) fn prepare(
             .count();
     }
     if scope == SpeechLlmDataScope::OriginalText {
+        // Only explicit full-text sharing may include vocabulary. Even when
+        // excerpts are trimmed, the ranking covers the selected recordings.
+        let vocabulary = crate::application::trainer_report::vocabulary::analyze(sources, &[]);
+        let terms = vocabulary
+            .terms
+            .iter()
+            .filter(|t| t.sessions > 1)
+            .take(12)
+            .map(|t| json!({"word":t.label, "count":t.count, "sessions":t.sessions}))
+            .collect::<Vec<_>>();
+        if !terms.is_empty() {
+            payload["vocabulary"] = json!(terms);
+            if !fits(&payload)? {
+                payload.as_object_mut().unwrap().remove("vocabulary");
+            }
+        }
         for source in sources {
             if let Some(text) = source
                 .original_text
@@ -247,7 +273,11 @@ pub(crate) fn prepare(
                 context.available_words += word_count(text);
             }
         }
-        for source in sources.iter().take(MAX_SHARED_SESSIONS) {
+        let sample_size = sources.len().min(MAX_SHARED_SESSIONS);
+        for ordinal in 0..sample_size {
+            // Represent the whole interval, including both ends, in chronological order.
+            let index = ordinal * (sources.len() - 1) / sample_size.saturating_sub(1).max(1);
+            let source = &sources[index];
             let Some(text) = source
                 .original_text
                 .as_deref()
@@ -257,10 +287,16 @@ pub(crate) fn prepare(
             };
             let mut low = 0;
             let mut high = text.chars().count().min(MAX_SHARED_CHARS);
+            // Reserve room for later recordings, without needlessly cutting
+            // early examples when the rest of the sample consists of short texts.
+            let remaining = sample_size - ordinal - 1;
+            let reserve = remaining * 256;
+            let available = MAX_PAYLOAD_BYTES.saturating_sub(serde_json::to_vec(&payload)?.len());
+            let target = MAX_PAYLOAD_BYTES - reserve.min(available * remaining / (remaining + 1));
             while low < high {
                 let middle = low + (high - low).div_ceil(2);
                 push_text(&mut payload, prefix(text, middle))?;
-                let included = fits(&payload)?;
+                let included = serde_json::to_vec(&payload)?.len() <= target;
                 pop_text(&mut payload)?;
                 if included {
                     low = middle;
@@ -479,7 +515,9 @@ mod tests {
         assert!(prepared.input.len() <= MAX_PAYLOAD_BYTES);
         let texts = payload["textSample"]["originalTexts"].as_array().unwrap();
         assert!(!texts.is_empty());
-        assert!(texts.len() < sources.len());
+        // A reservation for the end of the period allows every selected
+        // example to fit, although each one is abbreviated.
+        assert_eq!(texts.len(), sources.len());
         assert_eq!(prepared.context.shortened_sessions, texts.len());
         assert_eq!(
             prepared.context.omitted_sessions,
@@ -499,6 +537,32 @@ mod tests {
                 .map(|text| word_count(text.as_str().unwrap()))
                 .sum::<usize>()
         );
+    }
+
+    #[test]
+    fn shared_sample_reaches_both_ends_and_only_full_scope_discloses_vocabulary() {
+        let sources = (0..40)
+            .map(|i| source(i, &format!("Чертёж версия {i}")))
+            .collect::<Vec<_>>();
+        for scope in [
+            SpeechLlmDataScope::MetricsOnly,
+            SpeechLlmDataScope::Findings,
+            SpeechLlmDataScope::OriginalText,
+        ] {
+            let prepared = prepare(&snapshot(), &sources, scope).unwrap();
+            let payload: Value = serde_json::from_str(&prepared.input).unwrap();
+            if scope == SpeechLlmDataScope::OriginalText {
+                let texts = payload["textSample"]["originalTexts"].as_array().unwrap();
+                assert_eq!(texts.len(), 12);
+                assert_eq!(texts[0], "Чертёж версия 0");
+                assert_eq!(texts.last().unwrap(), "Чертёж версия 39");
+                assert_eq!(payload["vocabulary"][0]["sessions"], 40);
+                assert!(!prepared.input.contains("session_id"));
+            } else {
+                assert!(payload.get("vocabulary").is_none());
+                assert!(!prepared.input.contains("Чертёж"));
+            }
+        }
     }
 
     #[test]
@@ -591,8 +655,9 @@ mod tests {
             self_correction: u32::MAX,
             unfinished: u32::MAX,
         };
+        snapshot.speech_timing = Some(Default::default());
         let day = TrainerDay {
-            speech_timing: None,
+            speech_timing: snapshot.speech_timing.clone(),
             date: "2026-10-12".into(),
             sessions: u32::MAX,
             words: u32::MAX,
@@ -612,6 +677,8 @@ mod tests {
         assert_eq!(payload["patternRanks"].as_array().unwrap().len(), 40);
         assert_eq!(payload["counts"], json!(snapshot.counts));
         assert_eq!(payload["sample"]["totalWords"], u32::MAX);
+        assert!(payload["speechTiming"].is_object());
+        assert!(payload["daily"][0].get("speechTiming").is_none());
         assert_eq!(payload["sample"]["contextByteLimit"], MAX_PAYLOAD_BYTES);
     }
 }

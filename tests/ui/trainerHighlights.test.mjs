@@ -30,6 +30,25 @@ before(async () => {
 });
 after(async () => server?.close());
 
+test("vocabulary excerpts retain punctuation, normalize ё and skip partial words", async () => {
+  const { vocabularyExample } = await server.ssrLoadModule(
+    "/src/v3/features/trainer/application/transcriptHighlights.ts",
+  );
+  assert.deepEqual(
+    vocabularyExample(
+      "Сверим чертежи. Чертёж, детали и сроки.",
+      "чертеж детали",
+    ),
+    {
+      before: "Сверим чертежи. ",
+      match: "Чертёж, детали",
+      after: " и сроки.",
+    },
+  );
+  assert.equal(vocabularyExample("проектирование", "проект"), null);
+  assert.equal(vocabularyExample("", "пример"), null);
+});
+
 const finding = (title, count, example) => ({ title, count, example });
 const painted = (segments) =>
   segments.filter((part) => part.highlighted).map((part) => part.text);

@@ -24,6 +24,13 @@ const trainerProfile = computed(() =>
       :label="$t('ui.bff298841f')"
       :description="$t('ui.87950292a3')"
     />
+    <PreferenceToggle
+      id="trainerAutomatic"
+      name="trainerAutomatic"
+      :label="$t('coach.automatic')"
+      :description="$t('coach.automaticHint')"
+      :disabled="!workspace.state.preferences.trainerAiEnabled"
+    />
     <SelectField
       id="trainerProfile"
       v-model="draft.trainerProfile"

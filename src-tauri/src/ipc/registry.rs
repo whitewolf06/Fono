@@ -52,6 +52,7 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         crate::ipc::system::get_speech_period_report,
         crate::ipc::trainer::get_trainer_report,
         crate::ipc::trainer::analyze_trainer_period,
+        crate::ipc::trainer::retry_trainer_coaching,
         crate::ipc::trainer::cancel_trainer_period,
         crate::ipc::service::get_local_transcription_service_snapshot,
         crate::ipc::service::set_local_transcription_service_enabled,

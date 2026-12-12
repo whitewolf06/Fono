@@ -1,186 +1,367 @@
-//! Single local worker for saved, opt-in speech-analysis sessions.
-
-use crossbeam_channel::{unbounded, Sender};
+//! Saving a dictation only enqueues local work. A stalled provider must never
+//! hold up local metrics, insertion, or the next recording.
+use crate::{
+    application::{trainer_ai::SessionRequest, updates::activity},
+    error::{AppError, AppResult},
+    state::AppState,
+    types::{
+        LlmConnectionKind, LlmProfile, LlmProvider, Settings, SpeechLlmAssignment,
+        SpeechLlmDataScope,
+    },
+};
+use crossbeam_channel::{bounded, unbounded, Sender};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::types::{LlmConnectionKind, SpeechLlmDataScope};
+const MAX_WAITING: usize = 16;
+const POLL: Duration = Duration::from_millis(100);
 
-/// A serial queue prevents concurrent updates of the same session. Requeued
-/// session IDs are harmless: history only accepts a result while it is pending.
+/// Bind queued work to the destination and data permission at capture time.
+/// Do not enqueue transcript text, keys, or the full settings object.
+#[derive(PartialEq)]
+struct Permission {
+    assignment: SpeechLlmAssignment,
+    profile: Option<LlmProfile>,
+}
+impl Permission {
+    fn capture(settings: &Settings) -> Self {
+        let mut profile = settings.speech_analysis_profile().cloned();
+        if let Some(profile) = profile.as_mut() {
+            profile.api_key = None;
+        }
+        Self {
+            assignment: settings.speech_analysis_llm.clone(),
+            profile,
+        }
+    }
+
+    fn allowed(&self, settings: &Settings) -> bool {
+        settings.history_enabled
+            && settings.analytics_enabled
+            && settings.speech_trainer_enabled
+            && self.assignment.enabled
+            && *self == Self::capture(settings)
+            && self.profile.as_ref().is_some_and(|p| {
+                (p.connection != LlmConnectionKind::Cloud && p.provider != LlmProvider::OpenAi)
+                    || self.assignment.cloud_consent
+            })
+    }
+}
+
+struct LocalJob {
+    id: String,
+    permission: Option<Permission>,
+}
+struct CoachingJob {
+    id: String,
+    permission: Permission,
+    request: SessionRequest,
+}
 pub struct SpeechAnalysisQueue {
-    sender: Sender<String>,
+    local: Sender<LocalJob>,
+    coaching: Sender<CoachingJob>,
 }
 
 impl SpeechAnalysisQueue {
     pub fn start(app: AppHandle) -> std::io::Result<Self> {
-        let (sender, receiver) = unbounded::<String>();
-        let event_app = app.clone();
+        let (local, receiver) = unbounded::<LocalJob>();
+        let (coaching, jobs) = bounded::<CoachingJob>(MAX_WAITING);
+        let worker = app.clone();
+        if std::thread::Builder::new()
+            .name("fono-coaching".into())
+            .spawn(move || {
+                for job in jobs {
+                    // An isolated failed response must not terminate the worker.
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        coach(&worker, &job)
+                    }));
+                    if !matches!(outcome, Ok(Ok(true))) {
+                        fail(&worker, &job.id);
+                    }
+                }
+            })
+            .is_err()
+        {
+            tracing::warn!("background coaching unavailable");
+        }
+
+        let worker = app.clone();
+        let sender = coaching.clone();
         std::thread::Builder::new()
             .name("fono-speech-analysis".into())
             .spawn(move || {
-                for session_id in receiver {
-                    process_session(&event_app, &session_id);
+                for job in receiver {
+                    analyze_locally(&worker, job, &sender);
                 }
             })?;
 
-        let queue = Self { sender };
-        match crate::history::for_app(&app).pending_analysis_ids() {
-            Ok(ids) => {
-                for id in ids {
-                    queue.enqueue(id);
-                }
+        let queue = Self { local, coaching };
+        let repository = crate::history::for_app(&app);
+        if repository.interrupt_pending_coaching().is_err() {
+            tracing::warn!("could not retire interrupted coaching");
+        }
+        if let Ok(ids) = repository.pending_analysis_ids() {
+            for id in ids {
+                queue.enqueue(id);
             }
-            Err(error) => tracing::warn!(%error, "could not restore pending speech analyses"),
         }
         Ok(queue)
     }
 
-    pub fn enqueue(&self, session_id: String) {
-        if let Err(error) = self.sender.send(session_id) {
-            tracing::warn!(%error, "speech analysis queue is unavailable");
+    pub fn enqueue(&self, id: String) {
+        self.submit(LocalJob {
+            id,
+            permission: None,
+        });
+    }
+
+    pub fn enqueue_archived(&self, id: String, settings: &Settings) {
+        let assignment = &settings.speech_analysis_llm;
+        let permission =
+            (assignment.enabled && assignment.automatic).then(|| Permission::capture(settings));
+        self.submit(LocalJob { id, permission });
+    }
+
+    fn submit(&self, job: LocalJob) {
+        if self.local.send(job).is_err() {
+            tracing::warn!("local analysis unavailable");
         }
+    }
+
+    pub(crate) fn retry(&self, app: &AppHandle, id: String) -> AppResult<()> {
+        let settings = app.state::<AppState>().settings();
+        let permission = Permission::capture(&settings);
+        if !permission.allowed(&settings) {
+            return Err(AppError::Config(
+                "Проверьте подключение речевого тренера".into(),
+            ));
+        }
+        let request = SessionRequest::begin(&id)?;
+        if !crate::history::for_app(app).retry_coaching(&id, &settings)? {
+            return Err(AppError::Cancelled(
+                "Диктовка недоступна для анализа".into(),
+            ));
+        }
+        submit_coaching(
+            app,
+            &self.coaching,
+            CoachingJob {
+                id,
+                request,
+                permission,
+            },
+        );
+        Ok(())
     }
 }
 
-fn process_session(app: &AppHandle, session_id: &str) {
-    let Ok(_lease) = crate::application::updates::activity::lease() else {
-        // Pending sessions are restored at the next start after installation.
+fn submit_coaching(app: &AppHandle, sender: &Sender<CoachingJob>, job: CoachingJob) {
+    if let Err(full) = sender.try_send(job) {
+        fail(app, &full.into_inner().id);
+    }
+}
+
+fn fail(app: &AppHandle, id: &str) {
+    let Ok(_lease) = activity::lease() else {
         return;
     };
-    let original_text = match crate::history::for_app(app).pending_analysis_input(session_id) {
-        Ok(Some(text)) => text,
-        Ok(None) => return,
-        Err(error) => {
-            tracing::warn!(%error, session_id, "could not load pending speech analysis");
-            return;
-        }
-    };
-    let analysis = crate::speech_metrics::analyze_russian_speech(&original_text);
+    if crate::history::for_app(app)
+        .mark_recommendation_failed(id, "coaching_unavailable")
+        .is_err()
+    {
+        tracing::warn!("could not save coaching status");
+    }
+}
 
-    match crate::history::for_app(app).complete_analysis(session_id, analysis) {
+fn analyze_locally(app: &AppHandle, job: LocalJob, sender: &Sender<CoachingJob>) {
+    let Ok(_lease) = activity::lease() else {
+        return;
+    };
+    let repository = crate::history::for_app(app);
+    let Ok(Some(text)) = repository.pending_analysis_input(&job.id) else {
+        return;
+    };
+    let analysis = crate::speech_metrics::analyze_russian_speech(&text);
+    match repository.complete_analysis(&job.id, analysis) {
         Ok(true) => {
-            generate_llm_recommendation(app, session_id);
-            let _ = app.emit("speech-analysis-changed", session_id.to_owned());
+            let _ = app.emit("speech-analysis-changed", &job.id);
+            if let Some(permission) = job.permission {
+                if let Ok(request) = SessionRequest::begin(&job.id) {
+                    submit_coaching(
+                        app,
+                        sender,
+                        CoachingJob {
+                            id: job.id,
+                            permission,
+                            request,
+                        },
+                    );
+                } else {
+                    fail(app, &job.id);
+                }
+            }
         }
         Ok(false) => {}
-        Err(error) => {
-            tracing::warn!(%error, session_id, "could not save speech analysis");
-            let _ = crate::history::for_app(app)
-                .mark_analysis_failed(session_id, "storage_unavailable");
+        Err(_) => {
+            let _ = repository.mark_analysis_failed(&job.id, "storage_unavailable");
         }
     }
 }
 
-fn generate_llm_recommendation(app: &AppHandle, session_id: &str) {
-    let state = app.state::<crate::state::AppState>();
+fn interactive(app: &AppHandle) -> bool {
+    app.state::<crate::pipeline::Pipeline>()
+        .current_operation()
+        .is_some()
+        || app
+            .state::<crate::application::selection_capture::Runtime>()
+            .is_active()
+        || crate::application::dictation::workflow::has_pending(app)
+}
+
+fn interrupted() -> AppError {
+    AppError::Cancelled("Разбор диктовки отменён".into())
+}
+
+async fn run_while_idle<T>(
+    task: impl std::future::Future<Output = AppResult<T>>,
+    busy: impl Fn() -> bool,
+    cancelled: impl std::future::Future<Output = ()>,
+) -> AppResult<T> {
+    let preempt = async {
+        loop {
+            if busy() {
+                return;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = cancelled => Err(interrupted()),
+        _ = preempt => Err(interrupted()),
+        value = task => value,
+    }
+}
+
+fn coach(app: &AppHandle, job: &CoachingJob) -> AppResult<bool> {
+    let token = &job.request.token;
+    let mut quiet = 0;
+    while quiet < 5 {
+        if token.is_cancelled() {
+            return Err(interrupted());
+        }
+        std::thread::sleep(POLL);
+        if interactive(app) {
+            quiet = 0;
+        } else {
+            quiet += 1;
+        }
+    }
+    let _lease = activity::lease()?;
+    let state = app.state::<AppState>();
     let (settings, revision) = {
         let settings = state.settings.lock();
         (settings.clone(), state.settings_revision())
     };
-    let assignment = &settings.speech_analysis_llm;
-    if !settings.history_enabled
-        || !settings.analytics_enabled
-        || !settings.speech_trainer_enabled
-        || !assignment.enabled
-    {
-        return;
+    if !job.permission.allowed(&settings) || token.is_cancelled() {
+        return Err(interrupted());
     }
-    let Ok(request) = crate::application::trainer_ai::SessionRequest::begin(session_id) else {
-        return;
-    };
-    let Ok(Some((original_text, analysis, source_fingerprint))) =
-        crate::history::for_app(app).recommendation_input(session_id, &settings)
+    let repository = crate::history::for_app(app);
+    let Some((original, analysis, identity)) =
+        repository.recommendation_input(&job.id, &settings)?
     else {
-        return;
+        return Ok(false);
     };
-    let Some(profile) = settings.speech_analysis_profile() else {
-        fail_current_recommendation(
-            app,
-            &state,
-            &request,
-            revision,
-            session_id,
-            &source_fingerprint,
-            "profile_not_configured",
-        );
-        return;
-    };
-    if profile.connection == LlmConnectionKind::Cloud && !assignment.cloud_consent {
-        fail_current_recommendation(
-            app,
-            &state,
-            &request,
-            revision,
-            session_id,
-            &source_fingerprint,
-            "cloud_consent_required",
-        );
-        return;
-    }
-    let findings = match assignment.data_scope {
-        SpeechLlmDataScope::MetricsOnly => None,
-        SpeechLlmDataScope::Findings | SpeechLlmDataScope::OriginalText => {
-            Some(analysis.findings.as_slice())
-        }
-    };
-    let text = (assignment.data_scope == SpeechLlmDataScope::OriginalText)
-        .then_some(original_text.as_str());
+    let assignment = &settings.speech_analysis_llm;
+    let profile = settings.speech_analysis_profile().ok_or_else(interrupted)?;
     let client = crate::llm::LlmClient::from_profile(profile, assignment.model.as_deref());
-    let result = tauri::async_runtime::block_on(async {
-        if state.settings_revision() != revision {
-            return Err(crate::error::AppError::Cancelled(
-                "Настройки изменились до начала анализа".into(),
-            ));
-        }
-        tokio::select! {
-            biased;
-            _ = request.token.cancelled() => Err(crate::error::AppError::Cancelled("Диктовка исключена или настройки изменились".into())),
-            result = client.analyze_speech(&analysis, findings, text) => result,
-        }
-    });
-    let current_settings = state.settings.lock();
-    if request.token.is_cancelled() || state.settings_revision() != revision {
-        return;
+    let findings = (assignment.data_scope != SpeechLlmDataScope::MetricsOnly)
+        .then_some(analysis.findings.as_slice());
+    let text =
+        (assignment.data_scope == SpeechLlmDataScope::OriginalText).then_some(original.as_str());
+    let expired = || token.is_cancelled() || state.settings_revision() != revision;
+    let result = tauri::async_runtime::block_on(run_while_idle(
+        client.analyze_speech(&analysis, findings, text),
+        || expired() || interactive(app),
+        token.cancelled(),
+    ))?;
+    if expired() {
+        return Err(interrupted());
     }
-    match result {
-        Ok(recommendation) => {
-            if let Err(error) = crate::history::for_app(app).complete_recommendation_if_current(
-                session_id,
-                &source_fingerprint,
-                recommendation,
-                &current_settings,
-            ) {
-                tracing::warn!(%error, session_id, "could not save LLM speech recommendation");
-            }
-        }
-        Err(error) => {
-            tracing::warn!(%error, session_id, "LLM speech recommendation failed");
-            let _ = crate::history::for_app(app).mark_recommendation_failed_if_current(
-                session_id,
-                &source_fingerprint,
-                "llm_request_failed",
-                &current_settings,
-            );
-        }
-    }
+    // Recheck after acquiring the repository lock too. Never acquire the
+    // settings mutex from inside the history transaction.
+    repository.complete_recommendation_if_current(&job.id, &identity, result, &settings, expired)
 }
 
-fn fail_current_recommendation(
-    app: &AppHandle,
-    state: &crate::state::AppState,
-    request: &crate::application::trainer_ai::SessionRequest,
-    revision: u64,
-    session_id: &str,
-    source_fingerprint: &str,
-    reason: &str,
-) {
-    let current = state.settings.lock();
-    if !request.token.is_cancelled() && state.settings_revision() == revision {
-        let _ = crate::history::for_app(app).mark_recommendation_failed_if_current(
-            session_id,
-            source_fingerprint,
-            reason,
-            &current,
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn foreground_work_preempts_a_hung_provider_and_never_submits_when_busy() {
+        let busy = std::cell::Cell::new(true);
+        let guarded = run_while_idle(
+            async { panic!("provider polled during capture") },
+            || busy.get(),
+            std::future::pending(),
         );
+        let result: AppResult<()> = guarded.await;
+        assert!(matches!(result, Err(AppError::Cancelled(_))));
+        busy.set(false);
+        let body = async {
+            busy.set(true);
+            std::future::pending::<AppResult<()>>().await
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            run_while_idle(body, || busy.get(), std::future::pending()),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(result, Err(AppError::Cancelled(_))));
+    }
+
+    #[tokio::test]
+    async fn cancellation_wins_over_a_late_success_and_errors_do_not_poison_next_job() {
+        let result = run_while_idle(async { Ok(1) }, || false, std::future::ready(())).await;
+        assert!(matches!(result, Err(AppError::Cancelled(_))));
+        let result = run_while_idle(
+            async { Err::<(), _>(AppError::Llm("test".into())) },
+            || false,
+            std::future::pending(),
+        )
+        .await;
+        assert!(matches!(result, Err(AppError::Llm(_))));
+        assert_eq!(
+            run_while_idle(async { Ok(7) }, || false, std::future::pending())
+                .await
+                .unwrap(),
+            7
+        );
+    }
+
+    #[test]
+    fn queued_permission_never_follows_changes_of_scope_or_destination() {
+        let mut settings = Settings {
+            history_enabled: true,
+            analytics_enabled: true,
+            speech_trainer_enabled: true,
+            ..Settings::default()
+        };
+        settings.speech_analysis_llm.enabled = true;
+        settings.speech_analysis_llm.profile_id = Some(settings.llm_profiles[0].id.clone());
+        let original = Permission::capture(&settings);
+        assert!(original.allowed(&settings));
+        settings.speech_analysis_llm.data_scope = SpeechLlmDataScope::OriginalText;
+        assert!(!original.allowed(&settings));
+        settings.llm_profiles[0].connection = LlmConnectionKind::Cloud;
+        assert!(!Permission::capture(&settings).allowed(&settings));
+        settings.speech_analysis_llm.cloud_consent = true;
+        let cloud = Permission::capture(&settings);
+        assert!(cloud.allowed(&settings));
+        settings.llm_profiles[0].base_url = "https://other.example.test/v1".into();
+        assert!(!cloud.allowed(&settings));
+        let disabled: SpeechLlmAssignment = serde_json::from_str("{}").unwrap();
+        assert!(!disabled.enabled);
     }
 }

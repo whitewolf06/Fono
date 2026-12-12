@@ -6,6 +6,7 @@ mod tests;
 pub mod timing;
 #[cfg(test)]
 mod timing_tests;
+pub(crate) mod vocabulary;
 
 pub use model::*;
 
@@ -87,7 +88,11 @@ pub(crate) fn get_with_sources(
     days: u32,
     refresh: bool,
     settings: &Settings,
-) -> AppResult<(TrainerSnapshotState, Vec<DictationHistoryEntry>)> {
+) -> AppResult<(
+    TrainerSnapshotState,
+    Vec<DictationHistoryEntry>,
+    Vec<DictationHistoryEntry>,
+)> {
     repository.with_trainer_entries(settings, |entries| {
         let now = Utc::now();
         let mut cache = load_cache()?;
@@ -96,7 +101,22 @@ pub(crate) fn get_with_sources(
         if changed {
             state::save_trainer_cache_document(&cache)?;
         }
-        Ok((report, sources))
+        let period = Period::new(days, now)?;
+        let previous = if report.stale {
+            Vec::new()
+        } else {
+            eligible_sources(
+                &entries,
+                Period {
+                    days,
+                    from: period.from - Duration::days(i64::from(days)),
+                    to: period.from,
+                },
+                settings,
+                now,
+            )
+        };
+        Ok((report, sources, previous))
     })
 }
 
@@ -408,6 +428,39 @@ fn normalized_term(kind: SpeechFindingKind, fragment: &str) -> (String, String) 
         SpeechFindingKind::Unfinished => ("unfinished", "unfinished".to_owned()),
     };
     (format!("{prefix}:{label}"), label)
+}
+
+/// Sources are eligible and ordered by capture time. Keep the local dashboard
+/// intact and recalculate every aggregate sent to the provider for this subset.
+pub(crate) fn ai_sample<'a>(
+    full: &'a TrainerSnapshot,
+    sources: &'a [DictationHistoryEntry],
+    limit: Option<u32>,
+    settings: &Settings,
+) -> AppResult<(
+    std::borrow::Cow<'a, TrainerSnapshot>,
+    &'a [DictationHistoryEntry],
+)> {
+    let Some(limit) = limit else {
+        return Ok((std::borrow::Cow::Borrowed(full), sources));
+    };
+    if !matches!(limit, 10 | 30 | 50 | 100) {
+        return Err(AppError::Config("Выберите размер выборки из списка".into()));
+    }
+    if sources.len() <= limit as usize {
+        return Ok((std::borrow::Cow::Borrowed(full), sources));
+    }
+    let subset = &sources[sources.len() - limit as usize..];
+    let now = Utc::now();
+    let mut sample = build_snapshot(
+        subset,
+        Period::new(full.days, now)?,
+        settings,
+        now,
+        full.fingerprint.clone(),
+    );
+    sample.history_limit = Some(limit);
+    Ok((std::borrow::Cow::Owned(sample), subset))
 }
 
 fn build_snapshot(

@@ -91,6 +91,7 @@ export interface LlmConsumerAssignment {
   model: string | null;
 }
 export interface SpeechLlmAssignment extends LlmConsumerAssignment {
+  automatic?: boolean;
   enabled: boolean;
   data_scope: SpeechLlmDataScope;
   cloud_consent: boolean;
@@ -450,6 +451,7 @@ export const DEFAULT_SETTINGS: Settings = {
   text_correction_llm: { profile_id: "default", model: null },
   speech_analysis_llm: {
     enabled: false,
+    automatic: true,
     profile_id: null,
     model: null,
     data_scope: "metrics_only",
@@ -538,11 +540,13 @@ export interface DictationHistoryMetadata {
 }
 
 export interface SpeechLlmRecommendation {
+  scope?: SpeechLlmDataScope | null;
   summary: string;
   recommendations: SpeechLlmRecommendationItem[];
 }
 
 export interface SpeechLlmRecommendationItem {
+  edit?: { quote: string; alternative: string } | null;
   title: string;
   observation: string;
   exercise: string;

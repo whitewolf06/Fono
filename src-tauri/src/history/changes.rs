@@ -15,6 +15,7 @@ pub(super) struct PendingPrivacy {
 #[derive(Clone, Copy)]
 pub(super) enum PrivacyWrite {
     Ordinary,
+    Coaching,
     Policy,
     Sanitize,
     Clear,
@@ -60,7 +61,7 @@ impl HistoryRepository {
         entries: &[DictationHistoryEntry],
         privacy: PrivacyWrite,
     ) -> AppResult<()> {
-        let requested = !matches!(privacy, PrivacyWrite::Ordinary);
+        let requested = !matches!(privacy, PrivacyWrite::Ordinary | PrivacyWrite::Coaching);
         // An unrelated append/analysis completion must not acknowledge an
         // unsuccessful privacy operation and reopen its old source payload.
         if !requested && self.privacy_blocked.load(Ordering::SeqCst) {
@@ -106,7 +107,9 @@ impl HistoryRepository {
         store.persist(&retained, private)?;
         *self.pending_privacy.lock() = None;
         self.privacy_blocked.store(false, Ordering::SeqCst);
-        if !private && store.revision != revision {
+        // A derived recommendation changes the visible history, but not
+        // the source of a concurrent period report.
+        if !private && store.revision != revision && !matches!(privacy, PrivacyWrite::Coaching) {
             self.sources_changed();
         }
         Ok(())

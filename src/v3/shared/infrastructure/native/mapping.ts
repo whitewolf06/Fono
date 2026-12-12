@@ -157,6 +157,7 @@ export function preferencesFromNative(
     analyticsConsent: s.analytics_enabled,
     retentionDays: s.analytics_retention_days,
     trainerAiEnabled: s.speech_analysis_llm.enabled,
+    trainerAutomatic: s.speech_analysis_llm.automatic ?? true,
     trainerProfile: s.speech_analysis_llm.profile_id || "",
     trainerModel: s.speech_analysis_llm.model || "",
     trainerScope: s.speech_analysis_llm.data_scope,
@@ -295,6 +296,8 @@ export function applyPreferences(
   if (has("overlayOpacity")) next.overlay_opacity = p.overlayOpacity / 100;
   if (has("trainerAiEnabled"))
     next.speech_analysis_llm.enabled = p.trainerAiEnabled;
+  if (has("trainerAutomatic"))
+    next.speech_analysis_llm.automatic = p.trainerAutomatic;
   if (has("trainerProfile"))
     next.speech_analysis_llm.profile_id = p.trainerProfile || null;
   if (has("trainerModel"))
@@ -414,6 +417,18 @@ export function historyFromNative(e: DictationHistoryEntry): Dictation {
     })),
     analysisReady: e.analysis_status === "ready" && e.analysis != null,
     analysisStatus: e.analysis_status,
+    ...(e.analytics_included !== false &&
+    e.original_text &&
+    e.analysis_status === "ready" &&
+    e.analysis
+      ? {
+          coachingStatus: e.recommendation_status,
+          coaching:
+            e.recommendation_status === "ready"
+              ? (e.recommendation ?? undefined)
+              : undefined,
+        }
+      : {}),
   };
 }
 export function jobFromNative(j: LocalTranscriptionJob): ServiceJob {

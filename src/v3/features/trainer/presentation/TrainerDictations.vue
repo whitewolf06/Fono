@@ -138,10 +138,17 @@ function chooseSort(value: unknown) {
           <span class="trainer-entry-meta"
             ><span>{{ recordingDurationLabel(entry) }}</span
             ><span>{{ wordCount(entry) }} {{ $t("ui.1aed0436db") }}</span
-            ><span
-              >{{ findingsCount(entry) }} {{ $t("ui.59722c3c39") }}</span
-            ></span
-          >
+            ><span>{{ findingsCount(entry) }} {{ $t("ui.59722c3c39") }}</span
+            ><span v-if="entry.coachingStatus === 'ready'">{{
+              $t("coach.done")
+            }}</span>
+            <span v-else-if="entry.coachingStatus === 'pending'">{{
+              $t("coach.wait")
+            }}</span>
+            <span v-else-if="entry.coachingStatus === 'failed'">{{
+              $t("coach.stopped")
+            }}</span>
+          </span>
         </button>
       </div>
       <TrainerDetails v-if="selected && active" :entry="selected" />

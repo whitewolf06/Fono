@@ -18,6 +18,22 @@ export function demoHistory(): Dictation[] {
   return [
     {
       id: "dictation-1",
+      coachingStatus: "ready",
+      coaching: {
+        scope: "original_text",
+        summary: uiMessage("coach.demoSummary"),
+        recommendations: [
+          {
+            title: uiMessage("coach.demoTitle"),
+            observation: uiMessage("coach.demoWhy"),
+            exercise: uiMessage("coach.demoExercise"),
+            edit: {
+              quote: "Так, давайте, ну, соберём все идеи в одном месте.",
+              alternative: "Соберём все идеи в одном месте.",
+            },
+          },
+        ],
+      },
       title: "Идея для команды",
       createdAt: date(0, 14),
       duration: 42,
@@ -37,6 +53,7 @@ export function demoHistory(): Dictation[] {
     },
     {
       id: "dictation-2",
+      coachingStatus: "failed",
       title: "Планы на завтра",
       createdAt: date(0, 11),
       duration: 28,

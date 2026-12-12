@@ -70,6 +70,11 @@ const entries = computed(() =>
       periodState.report?.snapshot.sessionIds.includes(entry.id),
   ),
 );
+function selectRecording(id: string) {
+  selectedTermKey.value = "";
+  selectedId.value = id;
+  reportView.value = "trainer-dictations";
+}
 function selectTerm(term: TrainerTerm) {
   reportView.value = "trainer-dictations";
   selectedTermKey.value = term.key;
@@ -186,6 +191,7 @@ onUnmounted(() => {
         v-if="periodState.report"
         v-model:view="reportView"
         :report="periodState.report"
+        :entries="entries"
         :loading="periodState.loading"
         :analyzing="periodState.analyzing"
         :cancelling="periodState.cancelling"
@@ -196,6 +202,8 @@ onUnmounted(() => {
         @analyze="controller.analyze"
         @cancel="controller.cancel"
         @select-term="selectTerm"
+        @select-recording="selectRecording"
+        @sample="controller.setLimit"
       >
         <template #dictations>
           <TrainerDictations

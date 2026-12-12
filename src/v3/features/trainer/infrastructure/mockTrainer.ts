@@ -6,6 +6,7 @@ import type {
 import { observeTrainerDay } from "./dayChange";
 import { withoutSpeechTiming } from "../domain/speechTiming";
 import { buildMockAiContext } from "./mockAiContext";
+import { mockVocabulary } from "./mockVocabulary";
 import {
   buildTrainerSnapshot,
   demoFingerprint,
@@ -17,6 +18,7 @@ import type {
   TrainerPeriod,
   TrainerReport,
   TrainerSnapshot,
+  TrainerSampleLimit,
 } from "../domain/report";
 
 export function createMockTrainer(
@@ -56,6 +58,7 @@ export function createMockTrainer(
   function aiFingerprint(
     snapshot: TrainerSnapshot,
     scope: TrainerAiSummary["dataScope"],
+    limit: TrainerSampleLimit = null,
   ) {
     const config = configuration();
     const profile = state.profiles.find((item) => item.id === config.profileId);
@@ -64,7 +67,8 @@ export function createMockTrainer(
       config,
       profile?.url,
       scope,
-      "period-coach-1",
+      limit,
+      "period-coach-3",
       "bounded-context-1",
     ]);
   }
@@ -86,9 +90,30 @@ export function createMockTrainer(
       });
     summaries.clear();
   }
+  function sampleFor(
+    snapshot: TrainerSnapshot,
+    limit: TrainerSampleLimit,
+    time: number,
+  ) {
+    const ids = new Set(snapshot.sessionIds);
+    const all = state.history
+      .filter((entry) => ids.has(entry.id))
+      .sort(
+        (a, b) =>
+          Date.parse(a.createdAt) - Date.parse(b.createdAt) ||
+          a.id.localeCompare(b.id),
+      );
+    const selected = limit ? all.slice(-limit) : all;
+    const sample =
+      selected.length < all.length
+        ? buildTrainerSnapshot(selected, state.preferences, snapshot.days, time)
+        : snapshot;
+    return { all, selected, sample };
+  }
   async function getReport(
     days: TrainerPeriod,
     refresh = false,
+    sessionLimit: TrainerSampleLimit = null,
   ): Promise<TrainerReport> {
     if (![7, 30, 90].includes(days))
       throw new Error(uiMessage("ui.a1d43e94aa"));
@@ -144,11 +169,38 @@ export function createMockTrainer(
       summaries.delete(days);
     }
     const stale = snapshot.fingerprint !== currentFingerprint;
+    const { all, selected, sample } = stale
+      ? { all: [], selected: [], sample: snapshot }
+      : sampleFor(snapshot, sessionLimit, time);
+    const from = Date.parse(snapshot.from);
+    const previous =
+      stale ||
+      !state.preferences.analyticsConsent ||
+      !state.preferences.trainerEnabled ||
+      !state.preferences.historyEnabled
+        ? []
+        : state.history
+            .filter((entry) => {
+              const date = Date.parse(entry.createdAt);
+              return (
+                entry.analyticsIncluded !== false &&
+                entry.original &&
+                entry.analysisReady !== false &&
+                date >=
+                  Math.max(
+                    from - days * 86400000,
+                    time - state.preferences.retentionDays * 86400000,
+                  ) &&
+                date < from
+              );
+            })
+            .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     const config = configuration();
     const summary = summaries.get(days) ?? null;
     const identity = aiFingerprint(
       snapshot,
       summary?.dataScope ?? "metrics_only",
+      sessionLimit,
     );
     let reason: string | null = null;
     if (
@@ -158,7 +210,7 @@ export function createMockTrainer(
       reason = uiMessage("ui.58d8ccbcc1");
     else if (stale) reason = uiMessage("ui.3fda3d4964");
     else if (!snapshot.includedSessions) reason = uiMessage("ui.3c679dcf54");
-    else if (snapshot.insufficientData) reason = uiMessage("ui.8a572ccf47");
+    else if (sample.insufficientData) reason = uiMessage("ui.8a572ccf47");
     else if (!config.enabled) reason = uiMessage("ui.205dbaf30c");
     else if (!config.profileId || !config.model)
       reason = uiMessage("ui.3b69ebaacc");
@@ -170,6 +222,8 @@ export function createMockTrainer(
           ? { ...withoutSpeechTiming(snapshot), terms: [], sessionIds: [] }
           : snapshot,
         currentFingerprint,
+        vocabulary: mockVocabulary(all, previous),
+        aiSessionLimit: sessionLimit,
         stale,
         aiConfiguration: config,
         aiFingerprint: identity,
@@ -179,17 +233,11 @@ export function createMockTrainer(
         aiContext: stale
           ? null
           : {
-              metricsOnly: buildMockAiContext(snapshot, [], "metrics_only"),
+              metricsOnly: buildMockAiContext(sample, [], "metrics_only"),
               configuredShared:
                 config.dataScope === "metrics_only"
                   ? null
-                  : buildMockAiContext(
-                      snapshot,
-                      state.history.filter((entry) =>
-                        snapshot!.sessionIds.includes(entry.id),
-                      ),
-                      config.dataScope,
-                    ),
+                  : buildMockAiContext(sample, selected, config.dataScope),
             },
       }),
     ) as TrainerReport;
@@ -197,13 +245,54 @@ export function createMockTrainer(
   const port: TrainerPort = {
     onDayChange: (handler) => observeTrainerDay(handler, now),
     getReport,
+    async retryCoaching(id) {
+      const entry = state.history.find((row) => row.id === id);
+      const config = configuration();
+      if (
+        !entry?.original ||
+        entry.analyticsIncluded === false ||
+        entry.coachingStatus !== "failed" ||
+        !state.preferences.trainerEnabled ||
+        !state.preferences.analyticsConsent ||
+        !config.enabled ||
+        !config.model ||
+        !config.profileId ||
+        (config.cloud && !config.cloudConsent)
+      )
+        throw new Error(uiMessage("coach.rejected"));
+      entry.coachingStatus = "pending";
+      const generation = privacyGeneration;
+      await wait();
+      if (!state.history.includes(entry) || entry.coachingStatus !== "pending")
+        return;
+      if (
+        generation !== privacyGeneration ||
+        !state.aiAvailable ||
+        JSON.stringify(config) !== JSON.stringify(configuration())
+      ) {
+        entry.coachingStatus = "failed";
+        return;
+      }
+      entry.coachingStatus = "ready";
+      entry.coaching = {
+        scope: config.dataScope,
+        summary: uiMessage("coach.demoNumbers"),
+        recommendations: [
+          {
+            title: uiMessage("coach.demoPause"),
+            observation: uiMessage("coach.demoReason"),
+            exercise: uiMessage("coach.demoDrill"),
+          },
+        ],
+      };
+    },
     async analyzePeriod(input) {
       if (running) throw new Error(uiMessage("ui.b89d072164"));
       // Match native: reserve the request before its first asynchronous step.
       const current = ++operation;
       running = true;
       try {
-        const report = await getReport(input.days);
+        const report = await getReport(input.days, false, input.sessionLimit);
         if (current !== operation) throw new Error(uiMessage("ui.7cf5d66931"));
         if (report.snapshot.fingerprint !== input.fingerprint || report.stale)
           throw new Error(uiMessage("ui.083ae3fbfd"));
@@ -211,19 +300,29 @@ export function createMockTrainer(
         const scope = input.shareText
           ? report.aiConfiguration.dataScope
           : "metrics_only";
-        const identity = aiFingerprint(report.snapshot, scope);
+        const identity = aiFingerprint(
+          report.snapshot,
+          scope,
+          input.sessionLimit,
+        );
         if (report.aiSummary?.fingerprint === identity) return report;
         await wait();
         if (current !== operation) throw new Error(uiMessage("ui.7cf5d66931"));
-        const fresh = await getReport(input.days);
+        const fresh = await getReport(input.days, false, input.sessionLimit);
         if (
           fresh.stale ||
           fresh.currentFingerprint !== input.fingerprint ||
-          aiFingerprint(fresh.snapshot, scope) !== identity
+          aiFingerprint(fresh.snapshot, scope, input.sessionLimit) !== identity
         )
           throw new Error(uiMessage("ui.a98d0423a2"));
         if (!state.aiAvailable) throw new Error(uiMessage("ui.b5b5d67d70"));
+        const { sample, selected } = sampleFor(
+          fresh.snapshot,
+          input.sessionLimit ?? null,
+          now(),
+        );
         summaries.set(input.days, {
+          sessionLimit: input.sessionLimit ?? null,
           fingerprint: identity,
           snapshotFingerprint: input.fingerprint,
           generatedAt: new Date(now()).toISOString(),
@@ -240,11 +339,25 @@ export function createMockTrainer(
           },
           priorities: [
             {
-              title: "Пауза перед продолжением мысли",
+              title: uiMessage("coach.demoPause"),
+              edit:
+                scope === "original_text" &&
+                report.aiContext?.configuredShared?.sharedSessions ===
+                  selected.length &&
+                selected.some(
+                  (e) =>
+                    e.id === "dictation-2" &&
+                    e.original?.includes("потом, потом отправлю"),
+                )
+                  ? {
+                      quote: "потом, потом отправлю",
+                      alternative: "затем отправлю",
+                    }
+                  : null,
               get basis() {
                 return uiMessage("ui.0de87642f7", {
-                  v0: String(report.snapshot.counts.filler),
-                  v1: String(report.snapshot.counts.repetition),
+                  v0: String(sample.counts.filler),
+                  v1: String(sample.counts.repetition),
                 });
               },
               get exercise() {
@@ -253,7 +366,7 @@ export function createMockTrainer(
             },
           ],
         });
-        return await getReport(input.days);
+        return await getReport(input.days, false, input.sessionLimit);
       } finally {
         running = false;
       }
@@ -264,7 +377,13 @@ export function createMockTrainer(
     clear() {
       invalidate();
       state.history = state.history.map(
-        ({ original: _original, findings: _findings, ...entry }) => ({
+        ({
+          original: _original,
+          findings: _findings,
+          coaching: _coaching,
+          coachingStatus: _status,
+          ...entry
+        }) => ({
           ...entry,
           analysisReady: false,
         }),

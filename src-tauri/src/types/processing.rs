@@ -108,10 +108,14 @@ pub enum SpeechLlmDataScope {
     OriginalText,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpeechLlmAssignment {
     #[serde(default)]
     pub enabled: bool,
+    /// Existing opt-ins already included background coaching. The master
+    /// switch still defaults to off, including for a fresh installation.
+    #[serde(default = "automatic_coaching_default")]
+    pub automatic: bool,
     #[serde(default)]
     pub profile_id: Option<String>,
     #[serde(default)]
@@ -123,10 +127,15 @@ pub struct SpeechLlmAssignment {
     pub cloud_consent: bool,
 }
 
+fn automatic_coaching_default() -> bool {
+    true
+}
+
 impl Default for SpeechLlmAssignment {
     fn default() -> Self {
         Self {
             enabled: false,
+            automatic: automatic_coaching_default(),
             profile_id: None,
             model: None,
             data_scope: SpeechLlmDataScope::MetricsOnly,

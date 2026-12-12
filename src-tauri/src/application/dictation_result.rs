@@ -142,7 +142,10 @@ pub fn archive_session(app: &AppHandle, settings: &Settings, record: SessionArch
         analysis_status: status,
         analysis: None,
         analysis_error: None,
-        recommendation_status: if analytics && settings.speech_analysis_llm.enabled {
+        recommendation_status: if analytics
+            && settings.speech_analysis_llm.enabled
+            && settings.speech_analysis_llm.automatic
+        {
             DictationAnalysisStatus::Pending
         } else {
             DictationAnalysisStatus::Disabled
@@ -159,7 +162,7 @@ pub fn archive_session(app: &AppHandle, settings: &Settings, record: SessionArch
     ) {
         Ok(()) if analytics => app
             .state::<crate::application::speech_analysis_queue::SpeechAnalysisQueue>()
-            .enqueue(id),
+            .enqueue_archived(id, settings),
         Ok(()) => (),
         Err(error) => crate::events::emit_error(
             app,
