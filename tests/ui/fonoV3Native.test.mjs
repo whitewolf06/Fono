@@ -1412,7 +1412,7 @@ test("native overlay hydrates pending, wires IPC actions/copy, and rejects late 
     await overlay.copy("Обработанный результат");
     assert.deepEqual(
       calls.find(([name]) => name === "copy_dictation_text"),
-      ["copy_dictation_text", { text: "Обработанный результат" }],
+      ["copy_dictation_text", { text: "Обработанный результат", sessionId: 11 }],
     );
     assert.deepEqual(
       calls.find(([name]) => name === "resolve_pending_dictation"),

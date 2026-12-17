@@ -4,11 +4,11 @@
   "inputs": [
     {
       "file": "package-lock.json",
-      "sha256": "539bdde0655f811f2198f34e65083e91897a351410e249e0fa84204fa042108b"
+      "sha256": "d5e9def02695498b783d533b344db11c3a2622af4af8c29793d59bb1782f9e06"
     },
     {
       "file": "Cargo.lock",
-      "sha256": "9ea3dbf83096d74874b5a7bd014a6f9f6d1fab40833888ffee50feafc1dabd2f"
+      "sha256": "ea28e8e04812215945e24bc6b9888cde578d93a0d1dfa46c4168636c0d974541"
     },
     {
       "file": "tools/fono-setup/Cargo.lock",
