@@ -12,6 +12,14 @@ export function dictationNotice(
 ): DictationNotice | null {
   const details = error?.trim() || "";
   if (!details && !context.insertionBlocked) return null;
+  if (details.includes("Часть звука потеряна")) {
+    return {
+      kind: "other",
+      title: message("recoveryAudio.gapCheck"),
+      hint: message("notice.hasTextHint"),
+      details,
+    };
+  }
   if (
     /не удалось скопировать|ошибка копирования|буфер обмена|could not copy|copy failed|clipboard/i.test(
       details,

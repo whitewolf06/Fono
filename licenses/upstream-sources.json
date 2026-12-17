@@ -2,6 +2,13 @@
   "reviewedOn": "2026-10-17",
   "sources": [
     {
+      "file": "licenses/upstream/vue-devtools-api-6.6.4-MIT.txt",
+      "url": "https://raw.githubusercontent.com/vuejs/devtools-v6/v6.6.4/LICENSE",
+      "sha256": "050bbca6960784db52ff387271bf2ecc5cbed7cf8581b415d528a6ecb6585015",
+      "reviewedOn": "2026-12-16",
+      "origin": "Repository license at the tag matching @vue/devtools-api 6.6.4 in packages/api/package.json."
+    },
+    {
       "file": "licenses/upstream/whisper-openai-MIT.txt",
       "url": "https://raw.githubusercontent.com/openai/whisper/v20250625/LICENSE",
       "sha256": "b5d65a59060e68c4ff940e1eddfa6f94b2d68fdf58ed7f4dd57721c997e35e9d"

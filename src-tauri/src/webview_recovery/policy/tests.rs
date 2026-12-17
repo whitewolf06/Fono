@@ -45,6 +45,32 @@ fn busy_display_reset_waits_for_hide_and_rechecks_each_new_session() {
 }
 
 #[test]
+fn a_resume_during_recording_rechecks_a_previously_healthy_window_only_once() {
+    let mut p = Policy::default();
+    let instance = p.attach(Surface::Overlay);
+    let initial = p.request_after_overlay_show().unwrap();
+    p.finish(initial);
+    let reset = p.request_display_reset(instance).unwrap();
+    p.defer_display_reset(reset);
+    let after_sleep = p.request_after_overlay_show().unwrap();
+    assert_ne!(initial, after_sleep);
+    assert!(p.request_after_overlay_show().is_none());
+    p.overlay_hidden();
+    assert!(!p.current(after_sleep));
+    assert!(p.resume_deferred_reset().is_some());
+}
+
+#[test]
+fn an_explicit_probe_cannot_consume_the_next_show_without_scheduling_it() {
+    let mut p = Policy::default();
+    let instance = p.attach(Surface::Overlay);
+    let old = p.request(Surface::Overlay, instance).unwrap();
+    assert!(p.request_after_overlay_show().is_none());
+    p.finish(old);
+    assert!(p.request_after_overlay_show().is_some());
+}
+
+#[test]
 fn manual_restart_supersedes_queued_or_deferred_display_reset() {
     for busy in [false, true] {
         let mut policy = Policy::default();

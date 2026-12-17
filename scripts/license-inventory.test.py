@@ -24,6 +24,10 @@ class InventoryTests(unittest.TestCase):
         self.write("package-lock.json", json.dumps({"packages": {"": {"name": "fono"}}}))
         for path in module.LOCKFILES[1:]:
             self.write(path, "version = 3\npackage = []\n")
+        text = self.write("licenses/upstream/example.txt", "Example\n")
+        self.write("licenses/upstream-sources.json", json.dumps({"sources": [{
+            "file": "licenses/upstream/example.txt", "sha256": module.digest(text.read_bytes())
+        }]}))
 
     def write(self, path, text):
         file = self.root / path
@@ -94,7 +98,33 @@ class InventoryTests(unittest.TestCase):
         self.write("licenses/dependency-inventory.json", json.dumps(saved))
         failure = subprocess.run(command + ["--check"], capture_output=True, text=True)
         self.assertNotEqual(failure.returncode, 0)
-        self.assertIn("all three lockfiles", failure.stderr)
+        self.assertIn("tools/fono-setup/Cargo.lock", failure.stderr)
+
+    def test_upstream_notice_must_match_byte_for_byte(self):
+        module.check_upstream(self.root)
+        self.write("licenses/upstream/example.txt", "Example\r\n")
+        with self.assertRaisesRegex(SystemExit, "example.txt"):
+            module.check_upstream(self.root)
+
+    def test_untracked_or_duplicate_upstream_notices_fail(self):
+        record = json.loads((self.root / "licenses/upstream-sources.json").read_text())
+        record["sources"] *= 2
+        self.write("licenses/upstream-sources.json", json.dumps(record))
+        with self.assertRaisesRegex(SystemExit, "exactly one"):
+            module.check_upstream(self.root)
+        record["sources"].pop()
+        self.write("licenses/upstream-sources.json", json.dumps(record))
+        self.write("licenses/upstream/unknown.txt", "Unknown")
+        with self.assertRaisesRegex(SystemExit, "exactly one"):
+            module.check_upstream(self.root)
+
+    def test_collected_texts_cannot_drift(self):
+        command = [sys.executable, str(SCRIPT), "--root", str(self.root), "--cargo-home", str(self.cache)]
+        subprocess.run(command + ["--write"], check=True, capture_output=True)
+        self.write("licenses/dependency-notices.txt", "incomplete")
+        result = subprocess.run(command + ["--check"], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("dependency-notices.txt", result.stderr)
 
 
 if __name__ == "__main__":

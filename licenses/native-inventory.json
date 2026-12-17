@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reviewedOn": "2026-10-17",
+  "reviewedOn": "2026-12-17",
   "scope": "Locally staged files, not proof of published installer contents. See THIRD_PARTY_NOTICES.md for licenses and unresolved native redistribution/source obligations.",
   "sherpaArchive": {
     "version": "1.13.4",
@@ -15,7 +15,7 @@
     "name": "@whitelife-core/ui-kit",
     "version": "0.6.0",
     "declaredLicense": "MIT",
-    "copyrightNotice": "not supplied in installed package or checked upstream checkout"
+    "copyrightNotice": "not supplied in the 0.6.0 tarball or its pinned upstream tag v0.6.0"
   },
   "files": [
     {
@@ -69,21 +69,21 @@
     },
     {
       "file": "src-tauri/resources/stt-workers/fono-stt-cuda-worker.exe",
-      "bytes": 31662080,
-      "sha256": "b137c7fd82fea62bbe50c86364f4eb1861c3615cce77c8fa5a9ff77cbf2acbf6",
+      "bytes": 275208192,
+      "sha256": "f7e123e814723ddee1b3b8c85b0cb629715bf0d9a5ab7b7a1b7c973781120d60",
       "productVersion": null,
       "fileVersion": null,
-      "reviewedOn": "2026-10-18",
-      "evidence": "docs/evidence/stage4-worker-architecture.json"
+      "reviewedOn": "2026-12-17",
+      "evidence": "https://github.com/whitewolf06/Fono/releases/download/v0.9.9/fono-cuda-windows-x86_64.json"
     },
     {
       "file": "src-tauri/resources/stt-workers/fono-stt-vulkan-worker.exe",
-      "bytes": 50108416,
-      "sha256": "614775923ad8bc1de1afeab19494c3a148934b7c1684adb2d32ef3d20a722fb8",
+      "bytes": 50141184,
+      "sha256": "815e406e88674f625af2922bd26edc269dc50b94eeca07b88374b0ca8128999a",
       "productVersion": null,
       "fileVersion": null,
-      "reviewedOn": "2026-10-18",
-      "evidence": "docs/evidence/stage4-worker-architecture.json"
+      "reviewedOn": "2026-12-17",
+      "evidence": "https://github.com/whitewolf06/Fono/releases/download/v0.9.9/BUILD-PROVENANCE.json"
     },
     {
       "file": "src-tauri/resources/vad/silero_vad.onnx",
@@ -94,5 +94,5 @@
     }
   ],
   "modelDefinitions": "crates/fono-wake/src/models.rs",
-  "whisperModelDefinitions": "src-tauri/src/types.rs"
+  "whisperModelDefinitions": "crates/fono-types/src/whisper_models.rs"
 }

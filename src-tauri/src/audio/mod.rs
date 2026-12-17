@@ -49,6 +49,7 @@ pub struct AudioRecordingOwner {
     audio_hub: fono_audio::AudioHub,
     subscription: Mutex<Option<fono_audio::AudioSubscription>>,
     stopped_capture_drops: Mutex<Option<u64>>,
+    interrupted: AtomicBool,
 }
 
 impl AudioRecordingOwner {
@@ -57,6 +58,7 @@ impl AudioRecordingOwner {
             audio_hub,
             subscription: Mutex::new(None),
             stopped_capture_drops: Mutex::new(None),
+            interrupted: AtomicBool::default(),
         }
     }
 
@@ -97,9 +99,9 @@ impl AudioRecordingOwner {
     pub fn stop(&self) -> AppResult<()> {
         let mut current = self.subscription.lock();
         if let Some(subscription) = current.take() {
-            *self.stopped_capture_drops.lock() = Some(subscription.dropped_capture_packets());
-            // Retain numeric evidence before Drop drains and removes the subscriber.
-            drop(subscription);
+            let (drops, gap) = subscription.finish_recording();
+            *self.stopped_capture_drops.lock() = Some(drops);
+            self.interrupted.store(gap, Ordering::Release);
         }
         Ok(())
     }
@@ -107,6 +109,7 @@ impl AudioRecordingOwner {
     fn attach_subscription(&self, subscription: fono_audio::AudioSubscription) {
         let mut current = self.subscription.lock();
         *self.stopped_capture_drops.lock() = None;
+        self.interrupted.store(false, Ordering::Release);
         *current = Some(subscription);
     }
 
@@ -197,6 +200,13 @@ impl AudioRecorder<RecordingWriter, AppError> for AudioRecordingOwner {
 
     fn dropped_capture_packets(&self) -> Option<u64> {
         Self::dropped_capture_packets(self)
+    }
+
+    fn capture_interrupted(&self) -> bool {
+        self.subscription.lock().as_ref().map_or_else(
+            || self.interrupted.load(Ordering::Acquire),
+            fono_audio::AudioSubscription::interrupted,
+        )
     }
 
     fn shutdown(&self) {

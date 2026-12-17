@@ -113,6 +113,8 @@ pub struct ServiceEventV1;
 
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct AudioLevelEventV1 {
+    pub input_stalled: bool,
+    pub capture_gap: bool,
     pub operation_id: u64,
     pub level: f32,
     pub elapsed_ms: u64,

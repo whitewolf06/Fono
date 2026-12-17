@@ -2,6 +2,7 @@
 
 pub mod application_profiles;
 pub mod audio_ingest;
+pub(crate) mod audio_recovery;
 pub(crate) mod capture_configuration;
 pub mod command_proposal;
 pub(crate) mod cuda_activation;

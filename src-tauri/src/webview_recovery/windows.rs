@@ -1,5 +1,13 @@
 //! Win32 notifications and WebView2 COM objects stay on their owning UI thread.
-use std::{sync::Arc, time::Duration};
+mod presentation;
+
+use std::{
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 use parking_lot::Mutex;
 use tauri::{AppHandle, Manager, WebviewWindow};
@@ -31,6 +39,17 @@ const SUBCLASS_ID: usize = 0x464F_4E4F;
 const MOUNT_PROBE: &str = "Boolean(document.getElementById('app')?.firstElementChild)";
 // Both dictation and selection mount an overlay-indicator. Read only structural
 // and layout properties; never return a field value, text, or a screenshot.
+// A layout query can succeed while Chromium's frame scheduler is frozen.
+// Keep the token local to our document. A late frame from a previous show,
+// another attempt or an old renderer cannot validate the current surface.
+static NEXT_FRAME: AtomicU64 = AtomicU64::new(1);
+const ARM_FRAME: &str = r#"
+(() => {
+    const probe = { id: '__TOKEN__', ready: false };
+    window.__fonoOverlayFrame = probe;
+    requestAnimationFrame(() => requestAnimationFrame(() => { probe.ready = true; }));
+})()
+"#;
 const DRAWABLE_OVERLAY_PROBE: &str = r#"
 (() => {
     if (!document.getElementById('app')?.firstElementChild) return 'not_mounted';
@@ -46,6 +65,8 @@ const DRAWABLE_OVERLAY_PROBE: &str = r#"
     const rect = card.getBoundingClientRect();
     if (!(rect.width > 0 && rect.height > 0 && rect.left < innerWidth &&
           rect.top < innerHeight && rect.right > 0 && rect.bottom > 0)) return 'card_out_of_view';
+    const probe = window.__fonoOverlayFrame;
+    if ('__TOKEN__' !== '' && (probe?.id !== '__TOKEN__' || !probe?.ready)) return 'frame_stalled';
     return 'card_drawable';
 })()
 "#;
@@ -183,7 +204,8 @@ pub(super) fn show_overlay_surface(window: &WebviewWindow, rebind: bool) -> bool
     let (sender, mut receiver) = tokio::sync::oneshot::channel();
     let queued = window.with_webview(move |webview| {
         let surface = Controller(webview.controller());
-        let ready = policy::reconcile_visible(&surface, rebind).is_ok();
+        let raised = host.map_or(true, |handle| presentation::raise(HWND(handle as *mut _)));
+        let ready = policy::reconcile_visible(&surface, rebind).is_ok() && raised;
         let error = host
             .map(|handle| HWND(handle as *mut _))
             .filter(|host| is_shown(*host))
@@ -258,13 +280,27 @@ fn dom_probe_error(result: &str, overlay_shown: bool) -> Option<&'static str> {
         "\"document_hidden\"" => "document_hidden",
         "\"card_hidden\"" => "card_hidden",
         "\"card_out_of_view\"" => "card_out_of_view",
+        "\"frame_stalled\"" => "frame_stalled",
         _ => return Some("document_unavailable"),
     };
     // If the overlay hid during this async probe, only mounting matters.
     overlay_shown.then_some(reason)
 }
 
-#[derive(PartialEq, Eq)]
+fn hidden_host_result(requested: bool) -> ProbeResult {
+    if requested {
+        tracing::warn!(
+            event = "webview_recovery",
+            window = "overlay",
+            stage = "host_hidden"
+        );
+        ProbeResult::Unavailable
+    } else {
+        ProbeResult::Obsolete
+    }
+}
+
+#[derive(PartialEq, Eq, Debug)]
 pub(super) enum ProbeResult {
     Ready,
     Unavailable,
@@ -280,7 +316,38 @@ pub(super) async fn probe(
     let Some(window) = app.get_webview_window(ticket.surface.label()) else {
         return ProbeResult::Obsolete;
     };
+    let mut token = String::new();
+    if ticket.trigger == Trigger::OverlayShown {
+        if !policy.lock().current(ticket) {
+            return ProbeResult::Obsolete;
+        }
+        if repair {
+            let retry_window = window.clone();
+            let retry_policy = policy.clone();
+            // Rebind *before* requesting frames, never between a successful
+            // animation callback and the visibility check.
+            if window
+                .run_on_main_thread(move || {
+                    if retry_policy.lock().current(ticket) {
+                        crate::overlay::repair_on_ui(&retry_window);
+                    }
+                })
+                .is_err()
+            {
+                return ProbeResult::Unavailable;
+            }
+        }
+        token = NEXT_FRAME.fetch_add(1, Ordering::Relaxed).to_string();
+        if window.eval(ARM_FRAME.replace("__TOKEN__", &token)).is_err() {
+            return ProbeResult::Unavailable;
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        if !policy.lock().current(ticket) {
+            return ProbeResult::Obsolete;
+        }
+    }
     let hwnd = window.hwnd().ok().map(|handle| handle.0 as isize);
+    let session_app = app.clone();
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let queued = window.with_webview(move |webview| {
         if !policy.lock().current(ticket) {
@@ -293,10 +360,12 @@ pub(super) async fn probe(
             .filter(|_| ticket.surface == Surface::Overlay)
             .filter(|handle| is_shown(HWND(*handle as *mut _)));
         if ticket.trigger == Trigger::OverlayShown && shown_overlay.is_none() {
-            let _ = sender.send(ProbeResult::Obsolete);
+            let _ = sender.send(hidden_host_result(crate::overlay::requested_visible(
+                &session_app,
+            )));
             return;
         }
-        let surface_ready = if !repair {
+        let surface_ready = if !repair || ticket.trigger == Trigger::OverlayShown {
             surface.visible().unwrap_or(false)
         } else if shown_overlay.is_some() {
             // Do not toggle the controller off just before reading the page's
@@ -315,11 +384,12 @@ pub(super) async fn probe(
         }
         let geometry_error = shown_overlay
             .and_then(|handle| overlay_geometry_error(&controller, HWND(handle as *mut _)));
-        let script = CoTaskMemPWSTR::from(if shown_overlay.is_some() {
-            DRAWABLE_OVERLAY_PROBE
+        let script = if shown_overlay.is_some() {
+            DRAWABLE_OVERLAY_PROBE.replace("__TOKEN__", &token)
         } else {
-            MOUNT_PROBE
-        });
+            MOUNT_PROBE.to_owned()
+        };
+        let script = CoTaskMemPWSTR::from(script.as_str());
         let handler = ExecuteScriptCompletedHandler::create(Box::new(move |status, result| {
             if !policy.lock().current(ticket) {
                 let _ = sender.send(ProbeResult::Obsolete);
@@ -327,7 +397,9 @@ pub(super) async fn probe(
             }
             let still_shown = shown_overlay.is_some_and(|handle| is_shown(HWND(handle as *mut _)));
             if ticket.trigger == Trigger::OverlayShown && !still_shown {
-                let _ = sender.send(ProbeResult::Obsolete);
+                let _ = sender.send(hidden_host_result(crate::overlay::requested_visible(
+                    &session_app,
+                )));
                 return Ok(());
             }
             let error = if status.is_err() {
@@ -336,6 +408,11 @@ pub(super) async fn probe(
                 geometry_error
                     .filter(|_| still_shown)
                     .or_else(|| dom_probe_error(&result, still_shown))
+                    .or_else(|| {
+                        shown_overlay
+                            .filter(|_| still_shown)
+                            .and_then(|handle| presentation::screen_error(HWND(handle as *mut _)))
+                    })
             };
             if let Some(reason) = error {
                 tracing::warn!(
@@ -372,7 +449,12 @@ pub(super) async fn probe(
     if queued.is_err() {
         return ProbeResult::Unavailable;
     }
-    match tokio::time::timeout(Duration::from_secs(8), receiver).await {
+    let timeout = if ticket.trigger == Trigger::OverlayShown {
+        2
+    } else {
+        8
+    };
+    match tokio::time::timeout(Duration::from_secs(timeout), receiver).await {
         Ok(Ok(result)) => result,
         _ => ProbeResult::Unavailable,
     }
@@ -404,6 +486,12 @@ mod tests {
     }
 
     #[test]
+    fn unexpected_native_hide_does_not_end_the_probe_as_if_recording_had_finished() {
+        assert_eq!(hidden_host_result(true), ProbeResult::Unavailable);
+        assert_eq!(hidden_host_result(false), ProbeResult::Obsolete);
+    }
+
+    #[test]
     fn mounted_document_is_not_enough_for_a_shown_overlay() {
         assert_eq!(dom_probe_error("true", true), Some("document_unavailable"));
         for reason in [
@@ -411,6 +499,7 @@ mod tests {
             "document_hidden",
             "card_hidden",
             "card_out_of_view",
+            "frame_stalled",
         ] {
             let result = format!("\"{reason}\"");
             assert_eq!(dom_probe_error(&result, true), Some(reason));

@@ -56,6 +56,8 @@ interface Payloads {
   history_changed: null;
   gpu_memory_changed: GpuMemoryStatus;
   audio_level: {
+    input_stalled?: boolean;
+    capture_gap?: boolean;
     auto_stop?: import("../../domain/toggleAutoStop").ToggleAutoStopStatus;
     operation_id: number;
     level: number;

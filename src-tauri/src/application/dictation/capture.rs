@@ -157,6 +157,13 @@ fn prepare_reserved(
             cursor,
         )?;
         drop(admission);
+        crate::application::audio_recovery::start(
+            &app,
+            operation,
+            source,
+            &capture.settings,
+            command,
+        );
         super::remote_check::start(&app, operation, &capture.settings);
         // Resolve identity outside capture/configuration locks and before any overlay.
         super::workflow::capture_target(&app, operation, source);
@@ -188,6 +195,7 @@ fn prepare_reserved(
     if let Err(error) = &result {
         let pipeline = app.state::<Pipeline>();
         if pipeline.abort_capture_setup(operation) {
+            crate::application::audio_recovery::cancelled(&app, operation);
             super::workflow::clear_target(&app, operation);
         }
         if !matches!(error, AppError::Cancelled(_)) {
@@ -391,6 +399,25 @@ pub(super) fn finish_samples(
         return Ok(CapturedSamples::Finished(Box::new(session.interrupted())));
     };
     diagnostic.record_capture(samples.len());
+    let gap = pipeline.capture_gap_for(session.operation);
+    crate::application::audio_recovery::seal(
+        &session.app,
+        session.operation,
+        session.source,
+        &session.settings,
+        &samples,
+        gap,
+    );
+    if gap {
+        tracing::warn!(
+            operation = session.operation,
+            "capture contains a gap; disabling automatic insertion"
+        );
+        session.error(
+            crate::events::ErrorCodeV1::Audio,
+            "Часть звука потеряна. Проверьте расшифровку перед вставкой.",
+        );
+    }
     if pipeline.recording_limit_reached() {
         emit_pipeline_error(&session.app, &format!("Recording reached the {} second safety limit; the captured part will be transcribed.", pipeline::MAX_RECORDING_SECONDS));
     }

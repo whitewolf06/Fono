@@ -14,10 +14,11 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-const POOL_SIZE: usize = 32;
+const POOL_SIZE: usize = 128;
 const MAX_INTERLEAVED_SAMPLES: usize = 65_536;
-// The preallocated pool covers 32 callbacks without enlarging the RT queue.
-// Brief scheduler stalls may lose a packet; repeated loss is a capture fault.
+// Absorb short scheduling stalls without allocating in the callback. A burst
+// is a discontinuity, not a reason to abandon the remaining microphone input.
+const INPUT_TIMEOUT: Duration = Duration::from_secs(2);
 const CAPTURE_LOSS_WINDOW: Duration = Duration::from_secs(2);
 const MAX_TOLERATED_CAPTURE_LOSSES: u64 = 8;
 
@@ -47,20 +48,39 @@ impl CaptureLossMonitor {
         let newly_dropped = super::capture_loss_delta(self.observed, total_dropped).unwrap_or(0);
         self.observed = total_dropped;
         self.recent_dropped = self.recent_dropped.saturating_add(newly_dropped);
-        // At most eight non-empty observations can survive before failure.
+        // Report each burst once and re-arm for subsequent loss, keeping history bounded.
         if newly_dropped > 0 && self.recent_dropped <= MAX_TOLERATED_CAPTURE_LOSSES {
             self.recent.push_back((elapsed, newly_dropped));
         }
-        (newly_dropped, self.recent_dropped)
+        let recent = self.recent_dropped;
+        if recent > MAX_TOLERATED_CAPTURE_LOSSES {
+            self.recent.clear();
+            self.recent_dropped = 0;
+        }
+        (newly_dropped, recent)
     }
 }
 
+// Stop is ordered with physical packets. Only the non-RT subscriber creates
+// a fence. The device callback still just fills and enqueues pooled buffers.
+pub(super) enum Input {
+    Samples(Vec<i16>),
+    Stop(Box<dyn FnOnce(&StreamingResampler) + Send>),
+}
+
+pub(super) type StopQueue = std::sync::Weak<crossbeam_channel::Sender<Input>>;
+
 pub struct AudioStream {
+    pub(super) stop_queue: StopQueue,
     stream: Option<cpal::Stream>,
     stopped: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
 impl AudioStream {
+    pub(super) fn needs_reopen(&self) -> bool {
+        self.worker.as_ref().is_some_and(JoinHandle::is_finished)
+    }
+
     pub fn start<F>(
         device_id: Option<&str>,
         target_sample_rate: u32,
@@ -131,8 +151,11 @@ impl AudioStream {
                 .send(Vec::with_capacity(MAX_INTERLEAVED_SAMPLES))
                 .unwrap();
         }
-        let (raw_tx, raw_rx) = bounded::<Vec<i16>>(POOL_SIZE);
-        let (error_tx, error_rx) = bounded::<String>(1);
+        // Reserve space for stop fences even when every sample buffer is in use.
+        let (raw_tx, raw_rx) = bounded::<Input>(POOL_SIZE + super::AudioHub::MAX_SUBSCRIBERS);
+        let raw_tx = Arc::new(raw_tx);
+        let stop_queue = Arc::downgrade(&raw_tx);
+        let (error_tx, error_rx) = bounded::<()>(1);
         let callback_pool = pool_tx.clone();
         let worker_dropped = dropped.clone();
         let stream = device.build_input_stream_raw(
@@ -151,16 +174,18 @@ impl AudioStream {
                 }
                 if let Ok(mut buffer) = pool_rx.try_recv() {
                     convert_to_i16(data, format, &mut buffer);
-                    if let Err(error) = raw_tx.try_send(buffer) {
+                    if let Err(error) = raw_tx.try_send(Input::Samples(buffer)) {
                         dropped.fetch_add(1, Ordering::Relaxed);
-                        let _ = callback_pool.try_send(error.into_inner());
+                        if let Input::Samples(buffer) = error.into_inner() {
+                            let _ = callback_pool.try_send(buffer);
+                        }
                     }
                 } else {
                     dropped.fetch_add(1, Ordering::Relaxed);
                 }
             },
-            move |error| {
-                let _ = error_tx.try_send(error.to_string());
+            move |_| {
+                let _ = error_tx.try_send(());
             },
             None,
         )?;
@@ -170,6 +195,7 @@ impl AudioStream {
         let stop = stopped.clone();
         let worker = thread::spawn(move || {
             let started = Instant::now();
+            let mut last_packet = started;
             let mut losses = CaptureLossMonitor::new(initial_dropped);
             let mut mono = Vec::with_capacity(MAX_INTERLEAVED_SAMPLES);
             let mut resampler = StreamingResampler::new(rate, target_sample_rate);
@@ -178,24 +204,30 @@ impl AudioStream {
                 let (newly_dropped, recent_dropped) =
                     losses.observe(worker_dropped.load(Ordering::Relaxed), started.elapsed());
                 if recent_dropped > MAX_TOLERATED_CAPTURE_LOSSES {
-                    on_error(format!(
-                        "audio capture overflow: {recent_dropped} input packets lost within 2 seconds"
-                    ));
-                    break;
-                }
-                if newly_dropped > 0 {
+                    tracing::warn!(recent_dropped, "audio input overrun; continuing capture");
+                } else if newly_dropped > 0 {
                     tracing::warn!(
                         newly_dropped,
                         recent_dropped,
                         "audio capture degraded: input packets were lost"
                     );
                 }
-                if let Ok(message) = error_rx.try_recv() {
-                    on_error(message);
-                    break;
+                // Drain already queued packets before giving the device back to
+                // its owner. Never treat actual silence (packets of zeros) as a stall.
+                if raw_rx.is_empty() {
+                    if error_rx.try_recv().is_ok() {
+                        on_error("audio input stream failed".into());
+                        break;
+                    }
+                    if last_packet.elapsed() >= INPUT_TIMEOUT {
+                        on_error("audio input stopped delivering frames".into());
+                        break;
+                    }
                 }
                 match raw_rx.recv_timeout(Duration::from_millis(20)) {
-                    Ok(mut raw) => {
+                    Ok(Input::Stop(finish)) => finish(&resampler),
+                    Ok(Input::Samples(mut raw)) => {
+                        last_packet = Instant::now();
                         let input = if channels == 1 {
                             &raw[..]
                         } else {
@@ -210,11 +242,15 @@ impl AudioStream {
                         let _ = pool_tx.try_send(raw);
                     }
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
-                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                        on_error("audio input disconnected".into());
+                        break;
+                    }
                 }
             }
         });
         Ok(Self {
+            stop_queue,
             stream: Some(stream),
             stopped,
             worker: Some(worker),
@@ -251,7 +287,7 @@ mod tests {
     }
 
     #[test]
-    fn sustained_packet_loss_faults_capture() {
+    fn sustained_packet_loss_marks_a_gap_and_rearms() {
         let mut losses = CaptureLossMonitor::new(0);
         for count in 1..=MAX_TOLERATED_CAPTURE_LOSSES {
             let (_, recent) = losses.observe(count, Duration::from_millis(count * 100));
@@ -259,6 +295,8 @@ mod tests {
         }
         let (_, recent) = losses.observe(9, Duration::from_millis(900));
         assert!(recent > MAX_TOLERATED_CAPTURE_LOSSES);
+        assert_eq!(losses.observe(9, Duration::from_millis(910)), (0, 0));
+        assert_eq!(losses.observe(10, Duration::from_millis(920)), (1, 1));
     }
 
     #[test]
@@ -270,10 +308,11 @@ mod tests {
     }
 
     #[test]
-    fn a_large_loss_observed_after_worker_stall_faults_immediately() {
+    fn a_large_loss_after_stall_is_counted_without_poisoning_following_frames() {
         let mut losses = CaptureLossMonitor::new(10);
         assert_eq!(losses.observe(110, Duration::from_secs(5)), (100, 100));
         assert!(losses.recent.is_empty());
+        assert_eq!(losses.observe(110, Duration::from_secs(6)), (0, 0));
     }
 
     #[test]

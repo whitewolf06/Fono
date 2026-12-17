@@ -1,3 +1,4 @@
+import { createMockRecoveryAudio } from "../features/history/infrastructure/mockRecoveryAudio";
 import { message as uiMessage } from "../shared/domain/messages";
 import { createMockRecognitionSource } from "../shared/infrastructure/mockRecognitionSource";
 import { createMockWakeSamples } from "../features/wake-samples/infrastructure/mockSamples";
@@ -99,6 +100,16 @@ export function createMockWorkspace(): Workspace {
   selectLatest(state, state.history[0]);
   const dictation = createDictationPort(state);
   const trainer = createMockTrainer(state);
+  const recoveryAudio = createMockRecoveryAudio();
+  const stopAudioPrivacy = watch(
+    () =>
+      state.preferences.historyEnabled &&
+      state.preferences.audioRecoveryEnabled,
+    (enabled) => {
+      if (!enabled) recoveryAudio.clear();
+    },
+    { immediate: true, flush: "sync" },
+  );
   const historyRewrite = createMockHistoryRewrite(state);
   addDemoApplicationContext(state.history);
   const stopRewritePrivacy = watch(
@@ -262,9 +273,11 @@ export function createMockWorkspace(): Workspace {
       clear() {
         state.history = [];
         historyRewrite.clear();
+        recoveryAudio.clear();
         trainer.invalidate();
       },
     },
+    recoveryAudio: recoveryAudio.port,
     historyRewrite: historyRewrite.port,
     trainer: trainer.port,
     copy: copyToClipboard,
@@ -328,6 +341,7 @@ export function createMockWorkspace(): Workspace {
     dispose() {
       wakeSamples.dispose();
       stopRewritePrivacy();
+      stopAudioPrivacy();
       historyRewrite.dispose();
       selection.dispose();
       disposed = true;

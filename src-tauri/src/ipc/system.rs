@@ -22,6 +22,23 @@ pub fn get_build_info() -> BuildInfo {
 }
 
 #[tauri::command]
+pub(crate) async fn list_recovery_audio(
+    app: AppHandle,
+) -> AppResult<Vec<crate::application::audio_recovery::Entry>> {
+    super::blocking::run(move || crate::application::audio_recovery::list(&app)).await
+}
+
+#[tauri::command]
+pub(crate) async fn recognize_recovery_audio(app: AppHandle, id: String) -> AppResult<String> {
+    super::blocking::run(move || crate::application::audio_recovery::recognize(&app, &id)).await
+}
+
+#[tauri::command]
+pub(crate) async fn delete_recovery_audio(app: AppHandle, id: String) -> AppResult<()> {
+    super::blocking::run(move || crate::application::audio_recovery::delete(&app, &id)).await
+}
+
+#[tauri::command]
 pub async fn get_dictation_history(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -38,12 +55,20 @@ pub async fn get_dictation_history(
 
 #[tauri::command]
 pub async fn clear_dictation_history(app: AppHandle) -> AppResult<()> {
-    super::blocking::run(move || crate::history::for_app(&app).clear()).await
+    super::blocking::run(move || {
+        crate::application::audio_recovery::clear(&app, None)?;
+        crate::history::for_app(&app).clear()
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn delete_dictation_history_entry(app: AppHandle, id: String) -> AppResult<()> {
-    super::blocking::run(move || crate::history::for_app(&app).delete(&id)).await
+    super::blocking::run(move || {
+        crate::application::audio_recovery::clear(&app, Some(&id))?;
+        crate::history::for_app(&app).delete(&id)
+    })
+    .await
 }
 
 #[tauri::command]

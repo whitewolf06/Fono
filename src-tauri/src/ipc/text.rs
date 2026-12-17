@@ -3,9 +3,24 @@ use tauri::AppHandle;
 use crate::error::AppResult;
 
 #[tauri::command]
-pub async fn copy_dictation_text(text: String) -> AppResult<()> {
+pub async fn copy_dictation_text(
+    app: AppHandle,
+    text: String,
+    session_id: Option<u64>,
+) -> AppResult<()> {
     // The clipboard object is created, used and dropped by the blocking job.
-    super::blocking::run(move || crate::injection::copy_text(&text)).await
+    let owner = session_id.filter(|id| crate::application::dictation::workflow::retains(&app, *id));
+    let result = super::blocking::run(move || crate::injection::copy_text(&text)).await;
+    if let (Err(_), Some(operation)) = (&result, owner) {
+        crate::application::audio_recovery::finish(
+            &app,
+            operation,
+            crate::application::audio_recovery::Outcome::Failed("insertion"),
+            None,
+        )
+        .await;
+    }
+    result
 }
 
 #[tauri::command]

@@ -288,6 +288,7 @@ fn save_settings_blocking(
         )));
     }
 
+    let audio_cleanup = crate::application::audio_recovery::maintain(app, &persisted_settings);
     if let Err(error) = crate::history::for_app(app).maintain(&persisted_settings) {
         tracing::error!(%error, "could not apply dictation analytics privacy policy");
         return Err(AppError::Config(format!(
@@ -297,6 +298,7 @@ fn save_settings_blocking(
 
     crate::verbose::set_verbose(persisted_settings.verbose_logging);
     crate::events::emit_settings(app, &persisted_settings);
+    audio_cleanup?;
     #[cfg(feature = "wake-word")]
     if wake_settings_changed {
         crate::events::emit_wake_status(app, crate::events::WakeStatusV1::Paused);

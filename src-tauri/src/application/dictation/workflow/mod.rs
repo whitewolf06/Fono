@@ -234,6 +234,7 @@ pub(super) fn preview_result(app: &AppHandle, operation: u64, text: String) {
 /// The caller cancels the operation first, so a late ASR cannot enqueue it again.
 pub(crate) fn cancelled(app: &AppHandle, operation: u64) {
     super::recovery::cancelled(app, operation);
+    crate::application::audio_recovery::cancelled(app, operation);
     let detached = {
         let runtime = app.state::<Runtime>();
         let mut store = runtime.store.lock();

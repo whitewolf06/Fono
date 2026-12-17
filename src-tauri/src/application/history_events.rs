@@ -33,9 +33,13 @@ pub(crate) fn start_maintenance(app: tauri::AppHandle) {
             let transaction = super::updates::settings_transaction(&app).await;
             let settings = app.state::<AppState>().settings();
             let repository = crate::history::for_app(&app);
+            let handle = app.clone();
             let result = tauri::async_runtime::spawn_blocking(move || {
                 let _lease = lease;
                 let _transaction = transaction;
+                if super::audio_recovery::maintain(&handle, &settings).is_err() {
+                    tracing::warn!("audio recovery maintenance failed");
+                }
                 repository.maintain(&settings)
             })
             .await;

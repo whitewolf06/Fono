@@ -47,6 +47,11 @@ pub trait AudioCapturePort<Writer, Error>: Send + Sync {
         None
     }
 
+    /// Discontinuity without a measurable physical packet count.
+    fn capture_interrupted(&self) -> bool {
+        false
+    }
+
     fn shutdown(&self);
 }
 

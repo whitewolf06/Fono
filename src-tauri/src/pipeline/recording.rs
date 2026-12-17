@@ -30,6 +30,18 @@ impl Pipeline {
         *self.recording.lock()
     }
 
+    pub(crate) fn capture_gap_for(&self, operation: u64) -> bool {
+        let _capture = self.recording.lock();
+        operation != 0
+            && self.operation_id() == operation
+            && (self.audio_owner.capture_interrupted()
+                || self
+                    .audio_owner
+                    .dropped_capture_packets()
+                    .is_some_and(|n| n > 0)
+                || self.recording_limit_reached())
+    }
+
     pub fn recording_limit_reached(&self) -> bool {
         self.recording_limit_reached.load(Ordering::SeqCst)
     }

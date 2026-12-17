@@ -50,6 +50,7 @@ onUnmounted(overlay.dispose);
       :recovery="overlay.state.recovery"
       :outcome="overlay.state.dictationOutcome"
       :level="overlay.state.level"
+      :capture-health="overlay.state.captureHealth"
       :seconds="overlay.state.seconds"
       :elapsed="overlay.state.elapsed"
       :live="overlay.state.live"

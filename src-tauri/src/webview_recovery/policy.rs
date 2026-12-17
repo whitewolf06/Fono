@@ -109,8 +109,9 @@ impl Policy {
         }
         // Keep this budget across replacements. The new renderer can also fail
         // when it is shown for the same recording or preview.
+        let ticket = self.request_for(Surface::Overlay, instance, Trigger::OverlayShown)?;
         self.overlay_show_recovery_requested = true;
-        self.request_for(Surface::Overlay, instance, Trigger::OverlayShown)
+        Some(ticket)
     }
 
     pub fn request_display_reset(&mut self, instance: u64) -> Option<Ticket> {
@@ -139,6 +140,11 @@ impl Policy {
     pub fn defer_display_reset(&mut self, ticket: Ticket) {
         if ticket.trigger == Trigger::DisplayReset && self.current(ticket) {
             self.slot_mut(Surface::Overlay).display_reset = Some(DisplayReset::AfterHide);
+            // A previous successful show predates the display change. An
+            // in-flight probe can still check this same visible interval.
+            if self.slot(Surface::Overlay).pending.is_none() {
+                self.overlay_show_recovery_requested = false;
+            }
         }
     }
 

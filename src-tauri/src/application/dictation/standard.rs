@@ -6,6 +6,7 @@ use super::{
 };
 use crate::{
     application::{
+        audio_recovery::{self, Outcome},
         diagnostic_report::telemetry::{ReportOutcome, ReportStage, ReportTrace},
         dictation_result,
         dictation_tail_diagnostics::{DictationStopReason, DictationTailDiagnostic},
@@ -144,7 +145,10 @@ async fn stop_once(
         capture::finish_samples_async(session.clone(), diagnostic, report.clone()).await?;
     let samples = match samples {
         capture::CapturedSamples::Speech(samples) => samples,
-        capture::CapturedSamples::Finished(outcome) => return Ok(*outcome),
+        capture::CapturedSamples::Finished(outcome) => {
+            audio_recovery::finish(app, operation, Outcome::Clean, None).await;
+            return Ok(*outcome);
+        }
     };
     report.captured(diagnostic.captured_samples().unwrap_or(samples.len()));
     if session.settings.stt_source == crate::types::SttSource::FonoServer {
@@ -166,6 +170,7 @@ async fn stop_once(
         }
         Err(error) => {
             diagnostic.stt_failed();
+            audio_recovery::finish(app, operation, Outcome::Failed("recognition"), None).await;
             session.error(crate::events::ErrorCodeV1::Stt, error.to_string());
             return Err(error);
         }
@@ -219,6 +224,7 @@ pub(super) async fn complete_transcript(
         }
     }
     if transcript.text.trim().is_empty() {
+        audio_recovery::finish(app, operation, Outcome::Failed("recognition"), None).await;
         return Ok(DictationOutcome::NoSpeech);
     }
     let history_id = crate::history::next_id();
@@ -230,6 +236,23 @@ pub(super) async fn complete_transcript(
         .is_none()
     {
         return Ok(session.interrupted());
+    }
+    audio_recovery::finish(app, operation, Outcome::Link, Some(&history_id)).await;
+    if !session.active("after linking audio") {
+        return Ok(session.interrupted());
+    }
+    if pipeline.capture_gap_for(operation) {
+        let message = "Часть звука потеряна. Проверьте текст перед копированием.".to_owned();
+        super::workflow::enqueue(
+            &session,
+            &transcript,
+            history_id,
+            report.clone(),
+            Some(message.clone()),
+            true,
+        )?;
+        super::workflow::block_insertion(app, operation, message, transcript.text.clone());
+        return Ok(DictationOutcome::Deferred(transcript));
     }
     let is_snippet =
         crate::application::snippets::matching(&session.settings, &transcript.text).is_some();
@@ -278,6 +301,7 @@ pub(super) async fn complete_transcript(
         Ok(value) => value,
         Err(error) => {
             diagnostic.postprocessor_fallback();
+            audio_recovery::finish(app, operation, Outcome::Failed("processing_error"), None).await;
             session.error(crate::events::ErrorCodeV1::Llm, error.to_string());
             super::workflow::enqueue(
                 &session,
@@ -360,6 +384,7 @@ pub(super) async fn complete_transcript(
         return Ok(session.interrupted());
     }
     if let Err(error) = insertion {
+        audio_recovery::finish(app, operation, Outcome::Failed("insertion"), None).await;
         session.error(crate::events::ErrorCodeV1::Injection, error.to_string());
         super::workflow::enqueue(
             &session,
@@ -398,6 +423,7 @@ pub(super) async fn complete_transcript(
     {
         return Ok(session.interrupted());
     }
+    audio_recovery::finish(app, operation, Outcome::Clean, None).await;
     Ok(DictationOutcome::Completed(Transcript {
         text: final_text,
         ..transcript

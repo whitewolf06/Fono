@@ -75,6 +75,7 @@ export const defaults: Preferences = {
   overlayOpacity: 95,
   overlayPosition: "bottom",
   historyEnabled: true,
+  audioRecoveryEnabled: true,
   applicationContextEnabled: false,
   historyRetentionDays: 365,
   trainerEnabled: false,
@@ -157,6 +158,7 @@ export const sectionKeys: Record<Section, (keyof Preferences)[]> = {
   ],
   privacy: [
     "historyEnabled",
+    "audioRecoveryEnabled",
     "historyRetentionDays",
     "trainerEnabled",
     "analyticsConsent",

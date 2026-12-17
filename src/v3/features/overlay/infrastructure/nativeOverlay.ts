@@ -51,6 +51,7 @@ export function createNativeOverlay() {
     level: 0,
     seconds: 0,
     elapsed: 0,
+    captureHealth: undefined as "stalled" | "gap" | undefined,
     error: "",
     source: null as string | null,
     live: null as LiveDictation | null,
@@ -364,6 +365,7 @@ export function createNativeOverlay() {
       }
       if (v.operation_id > 0 && operation !== v.operation_id) {
         operation = v.operation_id;
+        state.captureHealth = undefined;
         state.dictationOutcome = undefined;
         state.error = "";
         started = Date.now();
@@ -426,6 +428,11 @@ export function createNativeOverlay() {
           !["listening", "silence"].includes(state.phase)
         )
           return;
+        state.captureHealth = event.payload.input_stalled
+          ? "stalled"
+          : event.payload.capture_gap
+            ? "gap"
+            : undefined;
         state.level = Math.min(1, Math.max(0, event.payload.level * 8));
         if (state.source === "ui" || state.source === "hotkey") {
           const countdown = toggleAutoStopCountdown(

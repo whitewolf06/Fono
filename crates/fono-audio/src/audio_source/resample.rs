@@ -3,6 +3,7 @@
 /// The FIR state, fractional position and boundary sample survive every callback;
 /// packet boundaries cannot change the waveform. Coefficients and history are
 /// allocated once, in `new`. Callers reserve `output_capacity` before capture.
+#[derive(Clone)]
 pub struct StreamingResampler {
     input_rate: u64,
     output_rate: u64,
@@ -14,6 +15,7 @@ pub struct StreamingResampler {
     finished: bool,
 }
 
+#[derive(Clone)]
 struct LowPass {
     coefficients: Box<[f64]>,
     history: Box<[f64]>,
@@ -153,6 +155,16 @@ impl StreamingResampler {
         self.input_samples = self.input_samples.saturating_add(input.len() as u64);
         self.process_samples(input, output);
         self.output_samples = self.output_samples.saturating_add(output.len() as u64);
+    }
+
+    /// Finish only the departing recorder. The live ring and any wake
+    /// detector must retain the continuous filter history after its Stop.
+    pub(super) fn recording_tail(&self) -> (u32, Vec<i16>) {
+        let mut tail = Vec::new();
+        if self.low_pass.is_some() {
+            self.clone().finish(&mut tail);
+        }
+        (self.output_rate as u32, tail)
     }
 
     /// Complete a finite source with zero extension, keeping the pre-filter

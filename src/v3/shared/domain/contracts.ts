@@ -109,6 +109,7 @@ export interface Preferences {
   overlayOpacity: number;
   overlayPosition: string;
   historyEnabled: boolean;
+  audioRecoveryEnabled: boolean;
   applicationContextEnabled: boolean;
   historyRetentionDays: number;
   trainerEnabled: boolean;
@@ -359,6 +360,7 @@ export interface Workspace {
   selection: import("../../features/selection/domain/selection").SelectionCapturePort;
   dictation: DictationPort;
   history: HistoryPort;
+  recoveryAudio: import("../../features/history/domain/recoveryAudio").RecoveryAudioPort;
   historyRewrite: import("../../features/history/domain/rewrite").HistoryRewritePort;
   trainer: TrainerPort;
   commands: CommandsPort;

@@ -242,6 +242,7 @@ export interface Settings {
   text_correction_llm: LlmConsumerAssignment;
   speech_analysis_llm: SpeechLlmAssignment;
   history_enabled: boolean;
+  audio_recovery_enabled?: boolean;
   application_context_enabled?: boolean;
   history_retention_days: number;
   /** Явное согласие на локальное хранение исходного текста для аналитики речи. */
@@ -458,6 +459,7 @@ export const DEFAULT_SETTINGS: Settings = {
     cloud_consent: false,
   },
   history_enabled: true,
+  audio_recovery_enabled: true,
   application_context_enabled: false,
   history_retention_days: 365,
   analytics_enabled: false,

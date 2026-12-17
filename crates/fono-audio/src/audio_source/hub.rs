@@ -1,3 +1,4 @@
+use super::capture::{Input, StopQueue};
 use super::owner::run_owner;
 use super::{ring::SampleRing, AudioCursor, AudioPacket};
 use crate::error::{AudioError, AudioResult};
@@ -7,7 +8,7 @@ use serde::Serialize;
 use std::{
     collections::BTreeMap,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
     thread::{self, JoinHandle},
@@ -19,8 +20,11 @@ pub(super) struct AudioConfig {
     pub(super) device_id: Option<String>,
     pub(super) sample_rate: u32,
 }
+type Subscriber = (Sender<AudioPacket>, Arc<AtomicBool>);
+
 pub(super) struct Dispatch {
-    pub(super) subscribers: BTreeMap<u64, Sender<AudioPacket>>,
+    pub(super) stop_queue: StopQueue,
+    pub(super) subscribers: BTreeMap<u64, Subscriber>,
     pub(super) ring: SampleRing,
     pub(super) last_error: Option<String>,
 }
@@ -60,6 +64,7 @@ pub(super) enum Command {
 pub struct AudioSubscription {
     id: u64,
     inner: Arc<HubInner>,
+    interrupted: Arc<AtomicBool>,
     capture_dropped_at_start: AtomicU64,
     worker: Option<JoinHandle<()>>,
 }
@@ -69,6 +74,7 @@ impl AudioHub {
     pub fn new() -> Self {
         let (commands, receiver) = bounded(8);
         let dispatch = Arc::new(Mutex::new(Dispatch {
+            stop_queue: StopQueue::default(),
             subscribers: BTreeMap::new(),
             ring: SampleRing::new(240_000),
             last_error: None,
@@ -159,6 +165,7 @@ impl AudioHub {
         let capture_dropped_at_start = self.inner.dropped.load(Ordering::Relaxed);
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = bounded::<AudioPacket>(2048);
+        let interrupted = Arc::new(AtomicBool::new(false));
         // Reserve before Ensure so a second device cannot replace a live input.
         {
             let _input = self.inner.output_gate.read();
@@ -166,7 +173,9 @@ impl AudioHub {
             if dispatch.subscribers.len() >= Self::MAX_SUBSCRIBERS {
                 return Err(AudioError::Audio("audio subscriber limit reached".into()));
             }
-            dispatch.subscribers.insert(id, tx.clone());
+            dispatch
+                .subscribers
+                .insert(id, (tx.clone(), interrupted.clone()));
         }
         let (response, response_rx) = bounded(1);
         let config = AudioConfig {
@@ -219,6 +228,7 @@ impl AudioHub {
         Ok(AudioSubscription {
             id,
             inner: self.inner.clone(),
+            interrupted,
             capture_dropped_at_start: AtomicU64::new(capture_dropped_at_start),
             worker: Some(worker),
         })
@@ -265,6 +275,54 @@ impl Default for AudioHub {
     }
 }
 impl AudioSubscription {
+    /// A source disconnect or queue overflow belongs to this subscriber only.
+    /// Reopening the physical stream must not erase an earlier interruption.
+    pub fn interrupted(&self) -> bool {
+        self.interrupted.load(Ordering::Acquire)
+    }
+
+    /// Put an exact Stop boundary behind packets accepted by the callback.
+    /// Drop joins the subscriber worker after queued audio has been delivered.
+    /// A dead capture worker must never leave Stop waiting for the device.
+    pub fn finish_recording(self) -> (u64, bool) {
+        let (done, wait) = bounded(1);
+        let dispatch = self.inner.dispatch.clone();
+        let id = self.id;
+        let stop = Input::Stop(Box::new(move |resampler| {
+            let (sample_rate, tail) = resampler.recording_tail();
+            let mut d = dispatch.lock();
+            if let Some((subscriber, gap)) = d.subscribers.remove(&id) {
+                if !tail.is_empty() {
+                    let cursor = d.ring.cursor;
+                    let packet = AudioPacket {
+                        start_sample: cursor.sample,
+                        end_sample: cursor.sample + tail.len() as u64,
+                        epoch: cursor.epoch,
+                        sample_rate,
+                        samples: tail.into(),
+                    };
+                    if subscriber.try_send(packet).is_err() {
+                        gap.store(true, Ordering::Release);
+                    }
+                }
+                let _ = done.try_send(());
+            }
+        }));
+        let queued = self
+            .inner
+            .dispatch
+            .lock()
+            .stop_queue
+            .upgrade()
+            .is_some_and(|queue| queue.try_send(stop).is_ok());
+        let drops = self.dropped_capture_packets();
+        let drained = queued && wait.recv_timeout(Duration::from_millis(350)).is_ok();
+        if !drained {
+            tracing::warn!("could not confirm the recording tail before stop");
+        }
+        (drops, !drained || self.interrupted())
+    }
+
     /// Physical input packets lost while this subscription was active.
     /// Read before dropping the subscription to preserve per-recording evidence.
     /// Losses from earlier subscriptions are excluded; a counter reset rebases
@@ -315,7 +373,11 @@ mod tests {
     fn output_is_skipped_for_an_existing_or_reserved_input() {
         let hub = AudioHub::new();
         let (tx, _rx) = bounded(1);
-        hub.inner.dispatch.lock().subscribers.insert(73, tx);
+        hub.inner
+            .dispatch
+            .lock()
+            .subscribers
+            .insert(73, (tx, Arc::default()));
         assert_eq!(
             hub.with_idle_output(|| panic!("a cue must not enter capture")),
             None::<()>
@@ -360,9 +422,71 @@ mod tests {
         AudioSubscription {
             id: 0,
             inner: hub.inner.clone(),
+            interrupted: Arc::default(),
             capture_dropped_at_start: AtomicU64::new(baseline),
             worker: None,
         }
+    }
+
+    #[test]
+    fn stop_drains_the_physical_queue_and_filter_tail_without_touching_the_next_packet() {
+        use crate::audio_source::resample::StreamingResampler;
+        let hub = AudioHub::new();
+        let subscription = subscription_at(&hub, 0);
+        let (tx, rx) = bounded(4);
+        let tx = Arc::new(tx);
+        let (frames, output) = bounded(4);
+        {
+            let mut d = hub.inner.dispatch.lock();
+            d.stop_queue = Arc::downgrade(&tx);
+            d.subscribers
+                .insert(0, (frames, subscription.interrupted.clone()));
+        }
+        tx.try_send(Input::Samples(vec![701; 4800])).unwrap();
+        let dispatch = hub.inner.dispatch.clone();
+        let worker = thread::spawn(move || {
+            let mut filter = StreamingResampler::new(48000, 16000);
+            let mut out = Vec::new();
+            let mut continuous = Vec::new();
+            for _ in 0..3 {
+                match rx.recv_timeout(Duration::from_secs(2)).unwrap() {
+                    Input::Samples(raw) => {
+                        filter.process(&raw, &mut out);
+                        continuous.extend_from_slice(&out);
+                        let mut d = dispatch.lock();
+                        let packet = d.ring.push(&out, 16000);
+                        for (s, _) in d.subscribers.values() {
+                            s.send(packet.clone()).unwrap();
+                        }
+                    }
+                    Input::Stop(f) => f(&filter),
+                }
+            }
+            continuous
+        });
+        assert_eq!(subscription.finish_recording(), (0, false));
+        tx.try_send(Input::Samples(vec![902; 4800])).unwrap();
+        let continuous = worker.join().unwrap();
+        let recording = output
+            .try_iter()
+            .flat_map(|p| p.samples.to_vec())
+            .collect::<Vec<_>>();
+        let mut reference = StreamingResampler::new(48000, 16000);
+        let mut first = Vec::new();
+        reference.process(&[701; 4800], &mut first);
+        let mut tail = Vec::new();
+        reference.clone().finish(&mut tail);
+        assert!(!tail.is_empty());
+        assert_eq!(recording, [first.clone(), tail].concat());
+        let mut next = Vec::new();
+        reference.process(&[902; 4800], &mut next);
+        assert_eq!(continuous, [first, next].concat());
+    }
+
+    #[test]
+    fn stop_reports_missing_input_instead_of_silently_losing_queued_audio() {
+        let hub = AudioHub::new();
+        assert_eq!(subscription_at(&hub, 0).finish_recording(), (0, true));
     }
 
     #[test]

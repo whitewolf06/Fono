@@ -411,6 +411,7 @@ export const settingFocusFallbacks: Record<string, string> = {
   toggleAutoStopMs: "hotkeyMode",
   selectionHotkey: "selectionCaptureEnabled",
   historyRetentionDays: "historyEnabled",
+  audioRecoveryEnabled: "historyEnabled",
   recordingSoundsVolume: "recordingSoundsEnabled",
   cloudConsent: "trainerProfile",
 };

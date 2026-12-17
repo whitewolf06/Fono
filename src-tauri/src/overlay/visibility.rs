@@ -102,7 +102,15 @@ async fn synchronize(
             let Some(window) = window else {
                 return Ok(());
             };
-            let shown = super::show_window_on_ui(&apply_app, &window, retry)?;
+            let shown = match super::show_window_on_ui(&apply_app, &window, retry) {
+                Ok(shown) => shown,
+                Err(error) => {
+                    if retry && read(&apply_app).visible() {
+                        crate::webview_recovery::check_overlay_after_show(&apply_app, true);
+                    }
+                    return Err(error);
+                }
+            };
             if !shown.renderer_ready {
                 if retry && read(&apply_app).visible() {
                     crate::webview_recovery::check_overlay_after_show(&apply_app, true);

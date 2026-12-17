@@ -75,7 +75,15 @@ async function clearApplications() {
       name="historyEnabled"
       :label="$t('ui.f0211033d5')"
       :description="$t('ui.d81998629a')"
-    /><SelectField
+    />
+    <PreferenceToggle
+      v-if="draft.historyEnabled"
+      id="audioRecoveryEnabled"
+      name="audioRecoveryEnabled"
+      :label="$t('recoveryAudio.setting')"
+      :description="$t('recoveryAudio.description')"
+    />
+    <SelectField
       v-if="workspace.native && draft.historyEnabled"
       id="historyRetentionDays"
       v-model="draft.historyRetentionDays"

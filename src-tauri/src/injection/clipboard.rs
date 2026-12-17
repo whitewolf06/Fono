@@ -46,6 +46,7 @@ mod selection;
 const WAKE: u32 = WM_APP + 31;
 const RESTORE_TIMER: usize = 1;
 const RESTORE_DELAY_MS: u32 = 300;
+const COPY_SETTLE: Duration = Duration::from_millis(35);
 const OPEN_TIMEOUT: Duration = Duration::from_millis(120);
 const OPEN_RETRY: Duration = Duration::from_millis(10);
 const MAX_FORMATS: usize = 64;
@@ -296,6 +297,12 @@ impl Owner {
             if status <= 0 {
                 break;
             }
+            // Process a queued timer against its own publication. Draining
+            // newer commands first could restore over a just-submitted paste.
+            let restoring = message.message == WM_TIMER && message.wParam.0 == RESTORE_TIMER;
+            if restoring {
+                self.restore();
+            }
             while let Ok(command) = rx.try_recv() {
                 match command {
                     Command::ReadSnippet {
@@ -371,9 +378,7 @@ impl Owner {
                     }
                 }
             }
-            if message.message == WM_TIMER && message.wParam.0 == RESTORE_TIMER {
-                self.restore();
-            } else if message.message != WAKE {
+            if !restoring && message.message != WAKE {
                 unsafe {
                     let _ = TranslateMessage(&message);
                     DispatchMessageW(&message);
@@ -409,13 +414,9 @@ impl Owner {
         // Allocate everything before changing the clipboard. If a format cannot
         // be duplicated safely, leave the entire original clipboard untouched.
         let mut data = text_formats(text)?;
-        let started = Instant::now();
-        let opened = open_for_injection(
-            || Opened::new(self.window),
-            || guard.is_some_and(|(_, cancel, _)| cancel.is_cancelled()),
-            || started.elapsed(),
-            std::thread::sleep,
-        )?;
+        let opened = Opened::for_write(self.window, || {
+            guard.is_some_and(|(_, cancel, _)| cancel.is_cancelled())
+        })?;
         let backup = Backup::capture()?;
         let publication = replace_open(&mut data);
         drop(opened);
@@ -470,6 +471,15 @@ impl Owner {
             self.restore();
             return Err(failure("clipboard injection was cancelled before input"));
         }
+        // Focus checks can involve a slow UIA provider. If someone copied
+        // something else meanwhile, never send that content into this field.
+        if !self.owns_publication(sequence) {
+            self.restore();
+            tracing::warn!(event = "clipboard_publication_lost", action = "paste");
+            return Err(failure(
+                "Содержимое буфера изменилось. Скопируйте текст ещё раз.",
+            ));
+        }
         match super::send_ctrl_v() {
             Ok(()) => {
                 tracing::debug!("submitted clipboard paste input events");
@@ -483,9 +493,16 @@ impl Owner {
         }
     }
 
+    fn owns_publication(&self, sequence: u32) -> bool {
+        // Only identity metadata, never read another application's clipboard.
+        sequence != 0
+            && unsafe { GetClipboardOwner() }.ok() == Some(self.window)
+            && unsafe { GetClipboardSequenceNumber() } == sequence
+    }
+
     fn copy(&mut self, text: &str, lease: ActivityLease<'static>) -> AppResult<()> {
         let mut data = text_formats(text)?;
-        let opened = Opened::new(self.window)?;
+        let opened = Opened::for_write(self.window, || false)?;
         // A failing explicit Copy must not destroy the previous rich payload.
         // If injection cleanup is pending, its master is the user's original
         // clipboard, rather than the temporary dictation currently published.
@@ -511,11 +528,12 @@ impl Owner {
             return Err(error);
         }
         // Explicit Copy supersedes temporary injection, including equal text.
+        let sequence = unsafe { GetClipboardSequenceNumber() };
         self.pending.take();
         unsafe {
             let _ = KillTimer(self.window, RESTORE_TIMER);
         }
-        Ok(())
+        verify_explicit_copy(|| self.owns_publication(sequence), std::thread::sleep)
     }
 
     fn restore(&mut self) {
@@ -578,11 +596,26 @@ fn ensure_target(guard: Option<&InputGuard>) -> AppResult<()> {
     Ok(())
 }
 
+/// Some clipboard managers replace new entries immediately on CloseClipboard.
+/// Keep the result open on a lost publication. Never overwrite newer content.
+fn verify_explicit_copy(owned: impl Fn() -> bool, settle: impl FnOnce(Duration)) -> AppResult<()> {
+    if owned() {
+        settle(COPY_SETTLE);
+        if owned() {
+            return Ok(());
+        }
+    }
+    tracing::warn!(event = "clipboard_publication_lost", action = "copy");
+    Err(failure(
+        "Содержимое буфера изменилось. Скопируйте текст ещё раз.",
+    ))
+}
+
 struct Opened;
 
 /// Retry only opening the clipboard, before taking a backup or publishing text.
 /// This never retries a possibly submitted paste or borrows another field.
-fn open_for_injection<T>(
+fn open_for_write<T>(
     mut open: impl FnMut() -> AppResult<T>,
     cancelled: impl Fn() -> bool,
     elapsed: impl Fn() -> Duration,
@@ -615,6 +648,16 @@ fn open_for_injection<T>(
 }
 
 impl Opened {
+    fn for_write(window: HWND, cancelled: impl Fn() -> bool) -> AppResult<Self> {
+        let started = Instant::now();
+        open_for_write(
+            || Self::new(window),
+            cancelled,
+            || started.elapsed(),
+            std::thread::sleep,
+        )
+    }
+
     fn new(window: HWND) -> AppResult<Self> {
         unsafe { OpenClipboard(window) }
             .map_err(|_| failure("clipboard is busy; original content was preserved"))?;
@@ -885,11 +928,23 @@ mod tests {
     };
 
     #[test]
+    fn explicit_copy_cannot_dismiss_the_result_after_losing_the_clipboard() {
+        let owned = AtomicBool::new(true);
+        assert!(verify_explicit_copy(|| true, |delay| assert_eq!(delay, COPY_SETTLE)).is_ok());
+        assert!(verify_explicit_copy(
+            || owned.load(Ordering::Relaxed),
+            |_| owned.store(false, Ordering::Relaxed)
+        )
+        .is_err());
+        assert!(verify_explicit_copy(|| false, |_| panic!("already lost ownership")).is_err());
+    }
+
+    #[test]
     fn a_brief_clipboard_lock_waits_before_publication_instead_of_abandoning_the_text() {
         use std::cell::Cell;
         let elapsed = Cell::new(Duration::ZERO);
         let calls = Cell::new(0);
-        let result = open_for_injection(
+        let result = open_for_write(
             || {
                 calls.set(calls.get() + 1);
                 if elapsed.get() < Duration::from_millis(30) {
@@ -912,7 +967,7 @@ mod tests {
         use std::cell::Cell;
         for cancel in [false, true] {
             let elapsed = Cell::new(Duration::ZERO);
-            let result = open_for_injection::<()>(
+            let result = open_for_write::<()>(
                 || Err(failure("busy")),
                 || cancel && elapsed.get() >= Duration::from_millis(20),
                 || elapsed.get(),

@@ -1519,3 +1519,30 @@ test("previous live demo preferences reload and save as classic without losing o
     reload.dispose();
   }
 });
+
+test("recovery replay is manual, never inserts or archives, and follows deletion and consent", async () => {
+  const api = workspace.recoveryAudio;
+  const before = workspace.state.history.length;
+  const [first, second] = await api.list();
+  let changes = 0;
+  const unsubscribe = await api.onChange(() => changes++);
+  assert.ok((await api.recognize(first.id)).length > 0);
+  assert.equal(workspace.state.history.length, before);
+  assert.equal((await api.list()).length, 2);
+  await api.remove(first.id);
+  await assert.rejects(api.recognize(first.id));
+  assert.equal((await api.list())[0].id, second.id);
+  workspace.state.preferences.audioRecoveryEnabled = false;
+  assert.deepEqual(await api.list(), []);
+  assert.equal(changes, 2);
+  unsubscribe();
+  workspace.state.preferences.audioRecoveryEnabled = true;
+  assert.deepEqual(await api.list(), []);
+  assert.equal(workspace.state.history.length, before);
+  assert.ok(!JSON.stringify([...storage]).includes("preview-server"));
+});
+
+test("clearing history also removes stand-alone recovery recordings", async () => {
+  await workspace.history.clear();
+  assert.deepEqual(await workspace.recoveryAudio.list(), []);
+});

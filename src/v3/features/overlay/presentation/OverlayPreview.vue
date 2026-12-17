@@ -39,6 +39,7 @@ const props = withDefaults(
     recovery?: RecoveryDictation | null;
     outcome?: DictationOutcomeKind;
     level?: number;
+    captureHealth?: "stalled" | "gap";
     seconds?: number;
     interactive?: boolean;
     canFinish?: boolean;
@@ -101,6 +102,16 @@ const indicator = computed<IndicatorState>(() => {
         props.remoteFallback,
       )
     : undefined;
+  const captureStatus =
+    !pending &&
+    (props.phase === "listening" || props.phase === "silence") &&
+    props.captureHealth
+      ? uiMessage(
+          props.captureHealth === "stalled"
+            ? "recoveryAudio.gapLive"
+            : "recoveryAudio.gapResumed",
+        )
+      : undefined;
   const silenceStatus =
     props.phase === "silence" && !pending
       ? uiMessage("ui.237038a7be", { v0: String(props.seconds) })
@@ -128,7 +139,7 @@ const indicator = computed<IndicatorState>(() => {
                 : "closed";
   return {
     recovery,
-    wrapStatus: !!waitingRecovery,
+    wrapStatus: !!waitingRecovery || !!captureStatus,
     applicationProfile: props.applicationProfile,
     phase,
     sessionId: pending?.sessionId ?? props.sessionId ?? 0,
@@ -144,7 +155,8 @@ const indicator = computed<IndicatorState>(() => {
         ? recoveryTitle(recovery)
         : props.outcome === "no_speech"
           ? message("dictation.noSpeech")
-          : [serverStatus, silenceStatus].filter(Boolean).join(" · ") ||
+          : captureStatus ||
+            [serverStatus, silenceStatus].filter(Boolean).join(" · ") ||
             undefined,
     postprocessingOn:
       choice.value.processingEnabled ?? props.preferences.processingEnabled,

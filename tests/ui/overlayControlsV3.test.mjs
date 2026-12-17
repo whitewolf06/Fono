@@ -1337,6 +1337,10 @@ test("failed clipboard copy retains the exact pending result and only successful
     assert.equal(overlay.state.pending.sessionId, 52);
     assert.equal(overlay.state.pending.resultText, "готовый текст");
     assert.match(overlay.state.error, /Буфер недоступен/);
+    assert.equal(
+      calls.find(([name]) => name === "copy_dictation_text")[1].sessionId,
+      52,
+    );
     assert.ok(!calls.some(([name]) => name === "resolve_pending_dictation"));
     failure = false;
     await overlay.copy("готовый текст");

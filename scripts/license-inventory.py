@@ -1,7 +1,7 @@
 """Offline lockfile/license inventory; does not resolve, build or download packages.
 
 Requires Python 3.11+. --write collects locally available upstream notice files;
---check verifies the saved inventory covers the exact current lockfiles.
+--check verifies lockfiles, collected notices and pinned upstream texts.
 Missing package sources/notices are evidence gaps, never a license grant.
 """
 
@@ -137,7 +137,7 @@ def inventory(root, cargo_home):
     }]
     result = {
         "schemaVersion": 1,
-        "scope": "All registry packages in the three locks, including build/dev/optional and unselected targets; not a linked-binary SBOM or legal approval. Third-party native/model notices are listed separately in THIRD_PARTY_NOTICES.md.",
+        "scope": "Registry packages across the listed lockfiles, including build/dev/optional and unselected targets; not a linked-binary SBOM or legal approval. Path dependencies, native libraries and models are documented separately in THIRD_PARTY_NOTICES.md.",
         "inputs": [{"file": path, "sha256": digest((root / path).read_bytes())} for path in LOCKFILES],
         "npm": npm,
         "cargo": [cargo[key] for key in sorted(cargo)],
@@ -152,6 +152,18 @@ def inventory(root, cargo_home):
     return result, notices
 
 
+def check_upstream(root):
+    manifest = json.loads((root / "licenses/upstream-sources.json").read_text(encoding="utf-8"))
+    files = {p.relative_to(root).as_posix(): p for p in (root / "licenses/upstream").glob("*.txt")}
+    sources = manifest["sources"]
+    if not files or sorted(files) != sorted(item["file"] for item in sources):
+        sys.exit("Each licenses/upstream text needs exactly one entry in upstream-sources.json.")
+    for item in sources:
+        path = files[item["file"]]
+        if path.is_symlink() or not path.is_file() or digest(path.read_bytes()) != item["sha256"]:
+            sys.exit(f"Upstream license is missing or changed: {item['file']}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -164,13 +176,18 @@ def main():
     if args.check:
         saved = json.loads(target.read_text(encoding="utf-8"))
         if [item.get("file") for item in saved.get("inputs", [])] != list(LOCKFILES):
-            sys.exit("License inventory must cover all three lockfiles.")
+            sys.exit("License inventory must cover every lockfile: " + ", ".join(LOCKFILES))
         for item in saved["inputs"]:
             if digest((args.root / item["file"]).read_bytes()) != item["sha256"]:
                 sys.exit(f"License inventory is stale for {item['file']}; regenerate with --write.")
-        print("License inventory matches all three lockfiles; recorded evidence gaps still require review.")
+        notices = target.with_name("dependency-notices.txt")
+        if not notices.is_file() or digest(notices.read_bytes()) != saved.get("noticesSha256"):
+            sys.exit("Collected dependency-notices.txt is missing or changed; regenerate with --write.")
+        check_upstream(args.root)
+        print(f"License inventory matches {len(LOCKFILES)} lockfiles, notices and upstream texts; recorded evidence gaps still require review.")
         return
     result, notices = inventory(args.root, args.cargo_home)
+    result["noticesSha256"] = digest(notices.encode("utf-8"))
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
     (target.parent / "dependency-notices.txt").write_text(notices, encoding="utf-8", newline="\n")

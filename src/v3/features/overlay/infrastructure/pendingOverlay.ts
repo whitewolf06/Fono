@@ -152,7 +152,7 @@ export function createPendingOverlay(
     state.copying = true;
     state.error = "";
     try {
-      await call("copy_dictation_text", { text });
+      await call("copy_dictation_text", { text, sessionId: session });
       if (
         disposed() ||
         ownAction !== action ||

@@ -174,6 +174,17 @@ pub(super) async fn start(
     let plan = initial_attempt(&policy, server_unavailable(&session));
     let result = match plan {
         InitialAttempt::Ask => {
+            // Asking for a source can be the user's normal policy. Only a real
+            // failure should turn a temporary recording into a retained one.
+            if matches!(initial_reason, RecoveryReason::ServerUnavailable) {
+                crate::application::audio_recovery::finish(
+                    &session.app,
+                    session.operation,
+                    crate::application::audio_recovery::Outcome::Failed("server"),
+                    None,
+                )
+                .await;
+            }
             pause(&data, initial_reason);
             Ok(DictationOutcome::RecoveryPending)
         }
@@ -395,6 +406,13 @@ async fn attempt(
             if let Some(diagnostic) = data.diagnostic.lock().as_mut() {
                 diagnostic.stt_failed();
             }
+            crate::application::audio_recovery::finish(
+                &data.session.app,
+                data.session.operation,
+                crate::application::audio_recovery::Outcome::Failed("recognition"),
+                None,
+            )
+            .await;
             pause(
                 data,
                 if source == Source::Local {

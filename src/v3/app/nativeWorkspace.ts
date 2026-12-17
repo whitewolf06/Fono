@@ -1,3 +1,4 @@
+import { createNativeRecoveryAudio } from "../features/history/infrastructure/nativeRecoveryAudio";
 import { message as uiMessage } from "../shared/domain/messages";
 import { createNativeRecognitionSource } from "../shared/infrastructure/native/recognitionSource";
 import { createNativeHistoryRewrite } from "../features/history/infrastructure/nativeRewrite";
@@ -303,6 +304,7 @@ export function createNativeWorkspace(): Workspace {
         await ctx.readHistory();
       },
     },
+    recoveryAudio: createNativeRecoveryAudio(),
     historyRewrite: createNativeHistoryRewrite(call),
     trainer,
     commands: nativeCommands(ctx),

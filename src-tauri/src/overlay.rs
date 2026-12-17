@@ -265,7 +265,21 @@ struct ShownOverlay {
     renderer_ready: bool,
 }
 
-/// Called only inside dispatch::run's main-thread callback.
+/// Re-read the session after the asynchronous probe, before touching the
+/// display. This never resets the preview, the captured field or the recording.
+#[cfg(windows)]
+pub(crate) fn repair_on_ui(window: &WebviewWindow) {
+    let app = window.app_handle();
+    if requested_visible(app) && show_window_on_ui(app, window, true).is_err() {
+        tracing::warn!(
+            event = "webview_recovery",
+            window = "overlay",
+            stage = "reshow_failed"
+        );
+    }
+}
+
+/// Called only on the main thread.
 fn show_window_on_ui(
     app: &AppHandle,
     window: &WebviewWindow,

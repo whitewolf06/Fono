@@ -507,6 +507,7 @@ fn capture_loss_is_frozen_at_stop_and_never_assigned_to_a_replacement_operation(
     probe.capture_drops.store(7, Ordering::SeqCst);
     pipeline.stop_recording_for(old).unwrap();
     assert_eq!(pipeline.capture_dropped_packets_for(old), Some(7));
+    assert!(pipeline.capture_gap_for(old));
     pipeline.cancel_for(old).unwrap();
 
     let current = pipeline
@@ -514,6 +515,8 @@ fn capture_loss_is_frozen_at_stop_and_never_assigned_to_a_replacement_operation(
         .unwrap();
     assert_eq!(probe.capture_drops.load(Ordering::SeqCst), 0);
     assert_eq!(pipeline.capture_dropped_packets_for(old), None);
+    assert!(!pipeline.capture_gap_for(old));
+    assert!(!pipeline.capture_gap_for(current));
     assert_eq!(pipeline.capture_dropped_packets_for(current), None);
     // A late Stop must neither stop this recording nor reuse the old count.
     assert!(pipeline.stop_recording_for(old).unwrap().is_none());

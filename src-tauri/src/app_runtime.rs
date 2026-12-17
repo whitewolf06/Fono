@@ -27,6 +27,7 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     app.manage(crate::application::live_dictation::LiveController::default());
     app.manage(crate::application::dictation::workflow::Runtime::default());
     app.manage(crate::application::dictation::recovery::Runtime::default());
+    app.manage(application::audio_recovery::Runtime::default());
     app.manage(crate::application::dictation::ProcessingCaptureRuntime::default());
     app.manage(crate::application::dictation::wake_sample::Runtime::default());
     app.manage(crate::application::wake_lira::Runtime::default());
@@ -70,7 +71,10 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     if let Err(error) = repository.maintain(&settings) {
         tracing::warn!(%error, "could not apply analytics privacy policy at startup");
     }
-    crate::application::history_events::start_maintenance(app.handle().clone());
+    if application::audio_recovery::maintain(app.handle(), &settings).is_err() {
+        tracing::warn!("audio recovery maintenance failed");
+    }
+    application::history_events::start_maintenance(app.handle().clone());
     let readiness_events = app.handle().clone();
     app.state::<pipeline::Pipeline>()
         .stt()

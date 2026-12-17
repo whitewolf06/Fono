@@ -16,6 +16,7 @@ import {
   timeLabel,
 } from "../application/history";
 import { exactDateLabel, recordingLabel } from "../application/statistics";
+import RecoveryAudioPanel from "./RecoveryAudioPanel.vue";
 import HistoryStatistics from "./HistoryStatistics.vue";
 import HistoryRewritePanel from "./HistoryRewritePanel.vue";
 import ApplicationContextDetails from "./ApplicationContextDetails.vue";
@@ -32,6 +33,7 @@ import AppIcon from "../../../shared/presentation/AppIcon.vue";
 const workspace = useWorkspace();
 const ui = useInteraction();
 const { run, busy, error } = useFeedback();
+const recoveryCount = ref(0);
 const query = ref("");
 const period = ref(0);
 const applicationFilter = ref("");
@@ -101,7 +103,7 @@ async function clear() {
         return uiMessage("ui.39bb078706");
       },
       get text() {
-        return uiMessage("ui.f7fe51e83b");
+        return uiMessage("recoveryAudio.clearHistory");
       },
       get accept() {
         return uiMessage("ui.3f70f0ad67");
@@ -128,7 +130,7 @@ async function setIncluded(included: boolean) {
       ><WlButton
         size="sm"
         variant="danger-quiet"
-        :disabled="busy || !workspace.state.history.length"
+        :disabled="busy || (!workspace.state.history.length && !recoveryCount)"
         @click="clear"
         ><template #icon><AppIcon name="trash" :size="16" /></template
         >{{ $t("ui.8965271d3c") }}</WlButton
@@ -138,6 +140,7 @@ async function setIncluded(included: boolean) {
       {{ $t("ui.e8731f62da") }}
       <RouterLink to="/settings/privacy">{{ $t("ui.d71875872c") }}</RouterLink>
     </p>
+    <RecoveryAudioPanel @count="recoveryCount = $event" />
     <div class="search-toolbar">
       <div class="search-input">
         <AppIcon name="search" /><WlInput

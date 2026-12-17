@@ -244,7 +244,9 @@ fn schedule_recovery(
     };
     tauri::async_runtime::spawn(async move {
         // Notifications can arrive before the display compositor is ready.
-        tokio::time::sleep(Duration::from_millis(750)).await;
+        // A shown overlay also waits 400 ms for two new animation frames.
+        let shown = ticket.trigger == Trigger::OverlayShown;
+        tokio::time::sleep(Duration::from_millis(if shown { 350 } else { 750 })).await;
         if !policy.lock().current(ticket) {
             return;
         }
@@ -275,12 +277,20 @@ fn schedule_recovery(
             return;
         }
         // A second chance accommodates transient stalls and frontend startup.
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_millis(if shown { 500 } else { 2000 })).await;
         if !policy.lock().current(ticket) {
             return;
         }
-        if windows::probe(&app, ticket, policy.clone(), true).await != ProbeResult::Unavailable {
+        let retry = windows::probe(&app, ticket, policy.clone(), true).await;
+        if retry != ProbeResult::Unavailable {
             policy.lock().finish(ticket);
+            if retry == ProbeResult::Ready {
+                tracing::info!(
+                    event = "webview_recovery",
+                    window = surface.label(),
+                    stage = "ready_after_retry"
+                );
+            }
             return;
         }
         dispatch_recreate(app, ticket, policy, activity);
@@ -346,9 +356,9 @@ fn begin_recreate(
         .ok_or(tauri::Error::WindowNotFound)?;
     let visible = window.is_visible()?;
     let minimized = window.is_minimized()?;
-    if ticket.trigger == Trigger::OverlayShown
-        && (!visible || minimized || !crate::overlay::requested_visible(app))
-    {
+    // An unexpectedly hidden or minimized host is itself a failure if the
+    // native session still needs it. Never resurrect a finished recording.
+    if ticket.trigger == Trigger::OverlayShown && !crate::overlay::requested_visible(app) {
         app.state::<Runtime>().policy.lock().finish(ticket);
         return Ok(());
     }
@@ -363,6 +373,11 @@ fn begin_recreate(
             // Retain just the intent. Do not hold an update lease or poll
             // while the user is recording, choosing a result or previewing.
             runtime.policy.lock().defer_display_reset(ticket);
+            if crate::overlay::requested_visible(app) {
+                check_overlay_after_show(app, true);
+            } else if visible {
+                crate::overlay::request_visibility(app);
+            }
             tracing::info!(
                 event = "webview_recovery",
                 window = "overlay",

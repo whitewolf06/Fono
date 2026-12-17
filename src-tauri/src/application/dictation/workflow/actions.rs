@@ -4,6 +4,7 @@ use super::{
 };
 use crate::{
     application::{
+        audio_recovery::{self, Outcome},
         diagnostic_report::telemetry::{ReportOutcome, ReportStage},
         dictation::{lifecycle::OperationScope, postprocess, DictationOutcome},
         dictation_result,
@@ -46,6 +47,16 @@ pub(crate) async fn resolve(
         scope.settlement_receipt(),
     )
     .await;
+    if let Err(error) = &result {
+        if !matches!(error, AppError::Cancelled(_)) {
+            let cause = if matches!(error, AppError::Injection(_)) {
+                "insertion"
+            } else {
+                "processing_error"
+            };
+            audio_recovery::finish(&app, request.session_id, Outcome::Failed(cause), None).await;
+        }
+    }
     scope.complete_outcome(&mut result);
     data.report
         .outcome(ReportOutcome::from_dictation_result(&result));
@@ -262,6 +273,7 @@ async fn execute(
         return Ok(session.interrupted());
     }
     publish(&session.app);
+    audio_recovery::finish(&session.app, session.operation, Outcome::Clean, None).await;
     Ok(DictationOutcome::Completed(output))
 }
 
