@@ -242,28 +242,29 @@ export function createNativeWorkspace(): Workspace {
       })
       .catch(ctx.report),
   );
-  async function refresh() {
+  async function refresh(initial = false) {
     try {
       await Promise.all(subscriptions);
       if (disposed || !visibility.visible()) return;
       await Promise.all([
         ctx.refresh(),
         sttReadiness.refresh(),
-        selection.refresh?.(),
+        // Selection, updates and CUDA each read their status on creation.
+        initial ? undefined : selection.refresh?.(),
         wakeSamples.refreshLive(),
       ]);
       if (disposed || !visibility.visible()) return;
       await sessionRead.refresh();
       await wake.load();
-      await updates.refresh();
-      await cudaPackages.refresh();
+      if (!initial)
+        await Promise.all([updates.refresh(), cudaPackages.refresh()]);
       state.scenario = "normal";
     } catch (error) {
       ctx.report(error);
       state.scenario = "load-error";
     }
   }
-  void refresh();
+  void refresh(true);
   return {
     native: true,
     recognition: createNativeRecognitionSource(call, ctx.serialize),
@@ -272,7 +273,7 @@ export function createNativeWorkspace(): Workspace {
     updates,
     cudaPackages,
     state,
-    refresh,
+    refresh: () => refresh(),
     wake,
     wakeSamples,
     settings: nativeSettings(ctx),

@@ -97,27 +97,13 @@ const style = computed(() => ({
   stroke: currentColor;
   stroke-width: var(--wave-stroke);
   stroke-linecap: round;
-  animation: voice-wave-flow var(--fono-wave-idle) ease-in-out infinite
-    alternate;
 }
 .voice-ribbon-two {
   color: var(--fono-electric-soft);
   opacity: 0.78;
-  animation-direction: alternate-reverse;
-  animation-duration: calc(var(--fono-wave-idle) * 1.25);
 }
 .voice-ribbon-three {
   opacity: 0.5;
-  animation-delay: -2s;
-  animation-duration: calc(var(--fono-wave-idle) * 0.8);
-}
-.voice-wave[data-phase="listening"] .voice-ribbon,
-.voice-wave[data-phase="silence"] .voice-ribbon {
-  animation-duration: var(--fono-wave-recording);
-}
-.voice-wave[data-phase="processing"] .voice-ribbon,
-.voice-wave[data-phase="transcribing"] .voice-ribbon {
-  animation-duration: var(--fono-wave-processing);
 }
 .voice-wave[data-phase="error"] {
   color: var(--fono-error);
@@ -125,18 +111,21 @@ const style = computed(() => ({
 .voice-wave[data-phase="error"] .voice-ribbon-two {
   color: inherit;
 }
-@keyframes voice-wave-flow {
-  from {
-    transform: translateX(calc(var(--fono-wave-drift) * -1));
-  }
+/* Hidden WebView2 windows can keep painting. Move only on level changes,
+   and pulse the composited container during work, outside the SVG filter. */
+@keyframes voice-wave-pulse {
   to {
-    transform: translateX(var(--fono-wave-drift));
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .voice-wave[data-phase="processing"],
+  .voice-wave[data-phase="transcribing"] {
+    animation: voice-wave-pulse var(--fono-wave-processing) ease-in-out infinite
+      alternate;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .voice-ribbon {
-    animation: none;
-  }
   .voice-wave,
   .voice-wave-amplitude {
     transition: none;

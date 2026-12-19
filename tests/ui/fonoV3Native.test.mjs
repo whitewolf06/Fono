@@ -689,6 +689,71 @@ test("a delayed outcome queues one latest session read instead of losing an in-f
   }
 });
 
+test("progress timers only run for active visible downloads and resume after a failed read", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const timeouts = t.mock.method(globalThis, "setTimeout");
+  const intervals = t.mock.method(globalThis, "setInterval");
+  const progressTimers = () =>
+    [...timeouts.mock.calls, ...intervals.mock.calls].filter(
+      (call) => call.arguments[1] === 2000,
+    ).length;
+  const original = invoke;
+  const reads = { get_update_status: 0, get_cuda_package_status: 0 };
+  let phase = "idle";
+  invoke = async (command, args) => {
+    if (!(command in reads)) return original(command, args);
+    reads[command]++;
+    if (phase === "fail") throw new Error("temporary");
+    if (phase === "idle") return original(command, args);
+    return { phase, downloadedBytes: 12, downloaded_bytes: 12 };
+  };
+  const workspace = createNativeWorkspace();
+  const refresh = () =>
+    Promise.all([workspace.updates.refresh(), workspace.cudaPackages.refresh()]);
+  const tick = async () => {
+    t.mock.timers.tick(2000);
+    await flush();
+  };
+  try {
+    for (let n = 0; n < 8; n++) await flush();
+    assert.equal(workspace.state.scenario, "normal");
+    assert.deepEqual(reads, { get_update_status: 1, get_cuda_package_status: 1 });
+    assert.equal(calls.filter(([name]) => name === "get_selection_capture").length, 1);
+    assert.equal(progressTimers(), 0);
+    phase = "downloading";
+    await refresh();
+    assert.equal(progressTimers(), 2);
+    phase = "fail";
+    const before = { ...reads };
+    await tick();
+    phase = "downloading";
+    await tick();
+    for (const name in reads) assert.equal(reads[name], before[name] + 2);
+    globalThis.document.visibilityState = "hidden";
+    const hidden = { ...reads };
+    await tick();
+    await tick();
+    assert.deepEqual(reads, hidden);
+    globalThis.document.visibilityState = "visible";
+    await refresh();
+    phase = "idle";
+    await tick();
+    for (const name in reads) assert.equal(reads[name], hidden[name] + 2);
+    const completed = { ...reads };
+    await tick();
+    assert.deepEqual(reads, completed);
+    phase = "downloading";
+    await refresh();
+    const last = { ...reads };
+    workspace.dispose();
+    await tick();
+    assert.deepEqual(reads, last);
+  } finally {
+    delete globalThis.document.visibilityState;
+    workspace.dispose();
+  }
+});
+
 test("hidden workspace defers backend reads and coalesces show with focus into one resync", async () => {
   const handlers = new Map();
   const document = globalThis.document;
@@ -717,6 +782,15 @@ test("hidden workspace defers backend reads and coalesces show with focus into o
     emit("service", null);
     emit("pipeline_state", { state: "listening" });
     listeners.get("pending-dictation")({ payload: null });
+    listeners.get("dictation-result")({
+      payload: {
+        id: "hidden-session",
+        text: "sample",
+        audio_secs: 2,
+        created_at: new Date().toISOString(),
+      },
+    });
+    assert.equal(workspace.state.last.draft, "sample");
     await new Promise((resolve) => setTimeout(resolve, 2100));
     assert.deepEqual(reads(), []);
     globalThis.document.visibilityState = "visible";
@@ -732,6 +806,7 @@ test("hidden workspace defers backend reads and coalesces show with focus into o
       1,
     );
     assert.equal(workspace.state.scenario, "normal");
+    assert.equal(workspace.state.last.draft, "sample");
     globalThis.document.visibilityState = "hidden";
     const before = reads().length;
     emit("history_changed", null);

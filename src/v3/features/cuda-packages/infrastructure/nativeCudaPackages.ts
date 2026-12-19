@@ -7,6 +7,7 @@ import type {
 } from "../../../shared/domain/cudaPackages";
 import { cudaPackageBusy } from "../../../shared/domain/cudaPackages";
 import { call } from "../../../shared/infrastructure/native/ipc";
+import { createProgressPoll } from "../../../shared/infrastructure/native/progressPoll";
 
 interface NativeSnapshot {
   phase: CudaPackagePhase;
@@ -38,6 +39,10 @@ export function createNativeCudaPackages(
   let pendingRead:
     { revision: number; id: number; promise: Promise<void> } | undefined;
   let installing: string | null = null;
+  const syncPoll = createProgressPoll(
+    () => !disposed && visible() && cudaPackageBusy(state.phase),
+    refresh,
+  );
   function apply(value: NativeSnapshot) {
     Object.assign(state, {
       phase: value.phase,
@@ -48,9 +53,11 @@ export function createNativeCudaPackages(
       message: value.message ?? "",
       nvidiaDetected: value.nvidia_detected ?? null,
     });
+    syncPoll();
   }
   const isInstalled = () => state.phase === "installed";
   function refresh(): Promise<void> {
+    syncPoll();
     if (disposed || !visible()) return Promise.resolve();
     const ticket = revision;
     if (pendingRead?.revision === ticket) return pendingRead.promise;
@@ -73,9 +80,6 @@ export function createNativeCudaPackages(
       .catch(() => {});
     return promise;
   }
-  const timer = setInterval(() => {
-    if (cudaPackageBusy(state.phase)) void refresh().catch(() => {});
-  }, 2000);
   const startup = revision;
   void refresh().catch(() => {
     if (disposed || startup !== revision) return;
@@ -94,6 +98,7 @@ export function createNativeCudaPackages(
       installing = operationId;
       const ticket = ++revision;
       state.phase = "checking";
+      syncPoll();
       state.operationId = operationId;
       state.downloadedBytes = 0;
       state.totalBytes = null;
@@ -122,7 +127,7 @@ export function createNativeCudaPackages(
     dispose() {
       disposed = true;
       revision++;
-      clearInterval(timer);
+      syncPoll();
       // Closing a renderer does not cancel a user's native installation.
     },
   };

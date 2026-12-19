@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
 import { createServer } from "vite";
+import { compileStyle, parse } from "vue/compiler-sfc";
 
 let server, appearance;
 before(async () => {
@@ -15,6 +17,29 @@ before(async () => {
   ));
 });
 after(async () => server?.close());
+
+test("only the processing wave may animate continuously, never its SVG paths", async () => {
+  const filename = "src/v3/features/dictation/presentation/VoiceWave.vue";
+  const { descriptor } = parse(await readFile(filename, "utf8"), { filename });
+  for (const style of descriptor.styles) {
+    const { rawResult, errors } = compileStyle({
+      filename,
+      id: "wave",
+      scoped: false,
+      source: style.content,
+    });
+    assert.deepEqual(errors, []);
+    rawResult.root.walkDecls(/^animation(-name)?$/, (declaration) => {
+      if (declaration.value === "none") return;
+      for (const selector of declaration.parent.selectors) {
+        assert.match(
+          selector,
+          /^\.voice-wave\[data-phase="(processing|transcribing)"\]$/,
+        );
+      }
+    });
+  }
+});
 
 test("wave rejects invalid levels and clamps its amplitude inside the SVG", () => {
   const quiet = appearance("listening", 0);

@@ -299,6 +299,26 @@ fn surface(visible: bool, bounds_fail: bool, restore_fail: bool) -> FakeSurface 
 }
 
 #[test]
+fn settings_only_change_visibility_when_crossing_the_tray_boundary() {
+    let visible = surface(true, false, false);
+    sync_settings(&visible, true).unwrap();
+    sync_settings(&visible, false).unwrap();
+    assert_eq!(*visible.calls.borrow(), ["hide"]);
+
+    let hidden = surface(false, false, false);
+    sync_settings(&hidden, false).unwrap();
+    sync_settings(&hidden, true).unwrap();
+    assert_eq!(*hidden.calls.borrow(), ["bounds", "restore"]);
+}
+
+#[test]
+fn showing_settings_attempts_restore_even_if_the_bounds_are_stale() {
+    let hidden = surface(false, true, false);
+    assert!(sync_settings(&hidden, true).is_err());
+    assert_eq!(*hidden.calls.borrow(), ["bounds", "restore"]);
+}
+
+#[test]
 fn refresh_preserves_hidden_overlay_visibility() {
     let surface = surface(false, false, false);
     refresh(&surface).unwrap();

@@ -261,6 +261,18 @@ pub(super) trait RenderSurface {
     fn refresh_bounds(&self) -> Result<(), Self::Error>;
 }
 
+/// Gate only rendering. Suspending JS would lose session events when history
+/// is disabled, and a hidden settings page still owns the last result.
+pub(super) fn sync_settings<S: RenderSurface>(surface: &S, shown: bool) -> Result<(), S::Error> {
+    if shown {
+        reconcile_visible(surface, false)
+    } else if surface.visible()? {
+        surface.set_visible(false)
+    } else {
+        Ok(())
+    }
+}
+
 pub(super) fn refresh<S: RenderSurface>(surface: &S) -> Result<(), S::Error> {
     if !surface.visible()? {
         return surface.refresh_bounds();

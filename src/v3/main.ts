@@ -15,12 +15,7 @@ import "@whitelife-core/ui-kit/styles/reset.css";
 import "@whitelife-core/ui-kit/styles/base.css";
 import "@whitelife-core/ui-kit/themes/graphite.css";
 import "./styles.css";
-import App from "./app/App.vue";
-import NativeOverlay from "./features/overlay/presentation/NativeOverlay.vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { router } from "./app/router";
-import { createMockWorkspace } from "./app/mockWorkspace";
-import { createNativeWorkspace } from "./app/nativeWorkspace";
 import { isDesktop, call, subscribe } from "./shared/infrastructure/native/ipc";
 import { waitForDesktopReady } from "./shared/infrastructure/native/startupReady";
 import { workspaceKey } from "./shared/application/workspace";
@@ -38,6 +33,17 @@ initializeLocalization(
   native ? "auto" : readPreferences().uiLanguage,
   browserSystemLanguage(),
 );
+// Never initialize hash history or navigate to HomePage in the indicator.
+async function loadMainWindow() {
+  const [{ default: root }, { router }, createWorkspace] = await Promise.all([
+    import("./app/App.vue"),
+    import("./app/router"),
+    native
+      ? import("./app/nativeWorkspace").then((m) => m.createNativeWorkspace)
+      : import("./app/mockWorkspace").then((m) => m.createMockWorkspace),
+  ]);
+  return { root, router, createWorkspace };
+}
 async function mount() {
   if (native)
     await waitForDesktopReady({
@@ -54,13 +60,22 @@ async function mount() {
     );
     initializeLocalization(locale.language, locale.systemLanguage);
   }
-  const app = createApp(overlay ? NativeOverlay : App);
+  const main = overlay ? null : await loadMainWindow();
+  const app = createApp(
+    main
+      ? main.root
+      : (await import("./features/overlay/presentation/NativeOverlay.vue"))
+          .default,
+  );
   installMessages(app);
   app.use(WlConfig, { locale: whiteUiLocale });
   app.use(WlToastService);
-  app.use(router);
-  if (!overlay) {
-    const workspace = native ? createNativeWorkspace() : createMockWorkspace();
+  if (main) {
+    main.router.beforeEach((to) =>
+      native && to.path === "/scenarios" ? "/" : true,
+    );
+    app.use(main.router);
+    const workspace = main.createWorkspace();
     followUiLanguage(() => workspace.state.preferences.uiLanguage);
     app.provide(workspaceKey, workspace);
   }
@@ -68,7 +83,6 @@ async function mount() {
     await subscribe<Settings>("settings-changed", (settings) =>
       setUiLanguage(settings.ui_language ?? "auto"),
     );
-  router.beforeEach((to) => (native && to.path === "/scenarios" ? "/" : true));
   app.provide(interactionKey, createInteraction());
   app.mount("#app");
 }

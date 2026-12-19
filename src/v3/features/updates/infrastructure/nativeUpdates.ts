@@ -3,6 +3,7 @@ import { reactive } from "vue";
 import type { UpdatesPort, UpdateStatus } from "../../../shared/domain/updates";
 import { updateBusy } from "../../../shared/domain/updates";
 import { call } from "../../../shared/infrastructure/native/ipc";
+import { createProgressPoll } from "../../../shared/infrastructure/native/progressPoll";
 
 export function createNativeUpdates(
   version: string,
@@ -23,10 +24,17 @@ export function createNativeUpdates(
   let readSequence = 0;
   let pendingRead:
     { revision: number; id: number; promise: Promise<void> } | undefined;
+  const syncPoll = createProgressPoll(
+    () =>
+      !disposed && visible() && (activeActions > 0 || updateBusy(state.phase)),
+    refresh,
+  );
   function apply(value: UpdateStatus) {
     Object.assign(state, { nextVersion: null, totalBytes: null }, value);
+    syncPoll();
   }
   function refresh(): Promise<void> {
+    syncPoll();
     if (disposed || !visible()) return Promise.resolve();
     const ticket = revision;
     if (pendingRead?.revision === ticket) return pendingRead.promise;
@@ -58,6 +66,7 @@ export function createNativeUpdates(
   async function action(command: string, args?: Record<string, unknown>) {
     const ticket = ++revision;
     activeActions++;
+    syncPoll();
     try {
       const value = await transport<UpdateStatus>(command, args);
       if (!disposed && ticket === revision) apply(value);
@@ -69,10 +78,6 @@ export function createNativeUpdates(
       await refresh().catch(() => {});
     }
   }
-  const timer = setInterval(() => {
-    if (activeActions || updateBusy(state.phase))
-      void refresh().catch(() => {});
-  }, 2000);
   void refresh().catch(() => {
     state.phase = "error";
     state.message = uiMessage("ui.a417f5c31b");
@@ -90,7 +95,7 @@ export function createNativeUpdates(
     dispose() {
       disposed = true;
       revision++;
-      clearInterval(timer);
+      syncPoll();
     },
   };
 }

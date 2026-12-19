@@ -188,7 +188,6 @@
   --fono-wave-height: clamp(112px, 18vh, 200px);
   --fono-wave-height-compact: 88px;
   --fono-wave-height-max: 220px;
-  --fono-wave-drift: 50px;
   --fono-record-min-height: 160px;
   --fono-record-controls-space: 80px;
   --fono-text-max-height: 260px;
@@ -199,8 +198,6 @@
   --fono-selection-text-height: 120px;
   --fono-control-height: 34px;
   --fono-motion-fast: 160ms;
-  --fono-wave-idle: 8s;
-  --fono-wave-recording: 3s;
   --fono-wave-processing: 1.7s;
   --fono-shadow: 0 16px 50px
     color-mix(in srgb, var(--fono-night) 80%, transparent);

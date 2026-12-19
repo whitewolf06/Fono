@@ -2,6 +2,7 @@
 mod presentation;
 
 use std::{
+    cell::Cell,
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc,
@@ -25,7 +26,7 @@ use windows::Win32::{
         WindowsAndMessaging::{
             GetClientRect, IsChild, IsIconic, IsWindowVisible, DEVICE_NOTIFY_WINDOW_HANDLE,
             PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMECRITICAL, PBT_APMRESUMESUSPEND, WM_DISPLAYCHANGE,
-            WM_NCDESTROY, WM_POWERBROADCAST,
+            WM_NCDESTROY, WM_POWERBROADCAST, WM_SIZE, WM_WINDOWPOSCHANGED,
         },
     },
 };
@@ -76,6 +77,7 @@ struct Hook {
     surface: Surface,
     instance: u64,
     notification: HPOWERNOTIFY,
+    shown: Cell<bool>,
 }
 
 pub(super) fn attach(window: &WebviewWindow, surface: Surface, instance: u64) -> tauri::Result<()> {
@@ -91,6 +93,7 @@ pub(super) fn attach(window: &WebviewWindow, surface: Surface, instance: u64) ->
             surface,
             instance,
             notification,
+            shown: Cell::new(is_shown(hwnd)),
         });
         let pointer = Box::into_raw(hook);
         if !SetWindowSubclass(hwnd, Some(window_proc), SUBCLASS_ID, pointer as usize).as_bool() {
@@ -99,7 +102,35 @@ pub(super) fn attach(window: &WebviewWindow, surface: Surface, instance: u64) ->
             return Err(tauri::Error::WindowNotFound);
         }
     }
+    if surface == Surface::Settings && !is_shown(hwnd) {
+        sync_settings_visibility(window.app_handle().clone(), instance, hwnd);
+    }
     Ok(())
+}
+
+// A hidden/minimized HWND may still have a visible Chromium document. Leave
+// the Win32 callback before dispatching COM work to the owning UI thread.
+// Always sample the current HWND there, even after a rapid hide/show pair.
+fn sync_settings_visibility(app: AppHandle, instance: u64, hwnd: HWND) {
+    let host = hwnd.0 as isize;
+    tauri::async_runtime::spawn(async move {
+        let Some(window) = app.get_webview_window(Surface::Settings.label()) else {
+            return;
+        };
+        let policy = app.state::<Runtime>().policy.clone();
+        let _ = window.with_webview(move |webview| {
+            {
+                let current = policy.lock();
+                if current.is_closed() || current.instance(Surface::Settings) != instance {
+                    return;
+                }
+            }
+            let surface = Controller(webview.controller());
+            if policy::sync_settings(&surface, is_shown(HWND(host as *mut _))).is_err() {
+                tracing::warn!(event = "webview_recovery", stage = "settings_visibility");
+            }
+        });
+    });
 }
 
 pub(super) fn detach(window: &WebviewWindow) {
@@ -148,6 +179,14 @@ unsafe extern "system" fn window_proc(
     unsafe {
         if message == WM_NCDESTROY {
             detach_hwnd(hwnd);
+        } else if matches!(message, WM_SIZE | WM_WINDOWPOSCHANGED) {
+            let hook = &*(data as *const Hook);
+            if hook.surface == Surface::Settings {
+                let shown = is_shown(hwnd);
+                if hook.shown.replace(shown) != shown {
+                    sync_settings_visibility(hook.app.clone(), hook.instance, hwnd);
+                }
+            }
         } else if is_resume(message, wparam.0) {
             let hook = &*(data as *const Hook);
             if hook.surface == Surface::Overlay {
