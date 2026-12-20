@@ -55,6 +55,9 @@
   --fono-pending-compact-width: 380px;
   --fono-pending-compact-height: 196px;
   --fono-overlay-width: 340px;
+  --fono-tray-width: 356px;
+  --fono-tray-radius: 14px;
+  --fono-tray-wordmark: 65px;
   --fono-overlay-compact-width: 300px;
   --fono-overlay-expanded-width: 420px;
   --fono-overlay-expanded-compact-width: 380px;

@@ -8,6 +8,9 @@ import { availableWakeEnabled } from "../domain/wakeAvailability";
 import { clonePreferences } from "../../features/preferences/domain/processingPrompts";
 import { PROJECT_SITE_URL } from "../domain/project";
 const storageKey = "fono-v3-demo-preferences-v1";
+export function isTrayPreview(): boolean {
+  return new URLSearchParams(location.search).get("view") === "tray";
+}
 export function showStartupFailure(): void {
   const root = document.getElementById("app");
   if (root) root.textContent = uiMessage("ui.32c3b49aea");

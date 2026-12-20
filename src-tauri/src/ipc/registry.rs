@@ -1,7 +1,13 @@
 //! Single registry for the desktop IPC contract.
 
 pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
-    tauri::generate_handler![
+    let dispatch: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+        #[cfg(windows)]
+        crate::tray::panel::tray_snapshot,
+        #[cfg(windows)]
+        crate::tray::panel::tray_ready,
+        #[cfg(windows)]
+        crate::tray::panel::tray_action,
         // state
         crate::ipc::desktop_v3::get_runtime_ready,
         crate::ipc::remote_stt::get_remote_stt_status,
@@ -180,5 +186,15 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         crate::ipc::wake::enable_wake_word,
         #[cfg(feature = "wake-word")]
         crate::ipc::wake::disable_wake_word,
-    ]
+    ];
+    move |invoke| {
+        // Tauri capabilities cover plugins. Restrict app commands separately.
+        #[cfg(windows)]
+        if invoke.message.webview_ref().label() == crate::tray::panel::LABEL
+            && !crate::tray::panel::allows_command(invoke.message.command())
+        {
+            return false;
+        }
+        dispatch(invoke)
+    }
 }

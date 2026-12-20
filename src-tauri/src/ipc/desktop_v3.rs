@@ -178,6 +178,8 @@ pub fn get_desktop_snapshot(app: AppHandle) -> DesktopSnapshot {
 }
 pub fn publish_result(app: &AppHandle, result: LastDictation) {
     *app.state::<DesktopSession>().last.lock() = Some(result.clone());
+    #[cfg(windows)]
+    crate::tray::panel::invalidate(app);
     let _ = app.emit("dictation-result", result);
 }
 #[tauri::command]

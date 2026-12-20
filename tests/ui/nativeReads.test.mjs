@@ -19,6 +19,77 @@ function deferred() {
   });
   return { promise, resolve, reject };
 }
+test("tray reads updates as events and prevents conflicting actions during dictation", async () => {
+  const { useTray } = await server.ssrLoadModule(
+    "/src/v3/features/tray/application/useTray.ts",
+  );
+  const state = { busy: true, paused: false, hasLast: false, lira: null };
+  let update, escape;
+  const actions = [];
+  const panel = useTray({
+    async watch(push, _failed, onEscape) {
+      update = push;
+      escape = onEscape;
+      push(state);
+      return () => actions.push("dispose");
+    },
+    async act(action) {
+      actions.push(action);
+    },
+  });
+  await panel.start();
+  for (const blocked of [
+    "pause",
+    "resume",
+    "lira_on",
+    "lira_off",
+    "copy_last",
+    "quit",
+  ])
+    await panel.act(blocked);
+  assert.deepEqual(actions, []);
+  update({ ...state, busy: false, lira: false });
+  await panel.act("pause");
+  update({ ...state, busy: false, paused: true, lira: false });
+  assert.equal(panel.enabled("lira_on"), false);
+  assert.equal(panel.enabled("pause"), false);
+  await panel.act("resume");
+  escape();
+  panel.stop();
+  assert.deepEqual(actions, ["pause", "resume", "close", "dispose"]);
+});
+
+test("tray sends no transcript, ignores repeated copy and only reports confirmed success", async () => {
+  const { useTray } = await server.ssrLoadModule(
+    "/src/v3/features/tray/application/useTray.ts",
+  );
+  const write = deferred();
+  const actions = [];
+  const panel = useTray({
+    async watch(push) {
+      push({ busy: false, hasLast: true });
+      return () => {};
+    },
+    async act(...args) {
+      actions.push(args);
+      if (actions.length === 1) await write.promise;
+    },
+  });
+  await panel.start();
+  const first = panel.act("copy_last");
+  await panel.act("copy_last");
+  assert.deepEqual(actions, [["copy_last"]]);
+  assert.equal(panel.copied.value, false);
+  write.reject(new Error("clipboard busy"));
+  await first;
+  assert.equal(panel.copied.value, false);
+  assert.equal(panel.failure.value, "tray.copyError");
+  await panel.act("copy_last");
+  assert.equal(panel.failure.value, undefined);
+  assert.equal(panel.copied.value, true);
+  panel.stop();
+});
+
 before(async () => {
   globalThis.window = {
     __TAURI_INTERNALS__: { invoke: (...args) => invoke(...args) },

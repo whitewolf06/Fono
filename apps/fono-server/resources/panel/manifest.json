@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "source_sha256": "cdbece6b0b40122aa7c1b094c48cda9a1f58be18fb70dfd14ead49f134011c36",
+  "source_sha256": "b64f5ce3c1a9f2c0f68bf927b3b84c121994effa8ba4500fc437802c0dff24f7",
   "files": {
     "panel.js": "33abe7cc2ea56f4ef9cea4aad13ea277af9d4404b56a04df31bbd644542d6f0d",
-    "panel.css": "507941df32c171572b57fc9a341535e38bf8c9551ec957f2981716fecdc2742c",
+    "panel.css": "d9338f0e8134b6dd9f1a586a8e7d6fb2b84b843de5ef8677b35f8c5e704f5d19",
     "index.html": "6b9a5e7b05288e7390d79be065d37988ebd7d29dc774e81bb76976d7d38bbb64"
   }
 }

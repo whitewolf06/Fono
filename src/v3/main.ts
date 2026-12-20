@@ -26,6 +26,7 @@ import {
 import {
   setupDocument,
   showStartupFailure,
+  isTrayPreview,
 } from "./shared/infrastructure/browser";
 setupDocument();
 const native = isDesktop();
@@ -53,20 +54,24 @@ async function mount() {
         }),
       read: () => call<boolean>("get_runtime_ready"),
     });
-  const overlay = native && getCurrentWindow().label === "overlay";
+  const label = native ? getCurrentWindow().label : null;
+  const overlay = label === "overlay";
+  const tray = native ? label === "tray-panel" : isTrayPreview();
   if (native) {
     const locale = await call<{ language: UiLanguage; systemLanguage: string }>(
       "get_ui_locale",
     );
     initializeLocalization(locale.language, locale.systemLanguage);
   }
-  const main = overlay ? null : await loadMainWindow();
-  const app = createApp(
-    main
-      ? main.root
-      : (await import("./features/overlay/presentation/NativeOverlay.vue"))
-          .default,
-  );
+  const main = overlay || tray ? null : await loadMainWindow();
+  const app = tray
+    ? (await import("./features/tray")).createTrayApp(native)
+    : createApp(
+        main
+          ? main.root
+          : (await import("./features/overlay/presentation/NativeOverlay.vue"))
+              .default,
+      );
   installMessages(app);
   app.use(WlConfig, { locale: whiteUiLocale });
   app.use(WlToastService);
@@ -75,11 +80,16 @@ async function mount() {
       native && to.path === "/scenarios" ? "/" : true,
     );
     app.use(main.router);
+    if (native)
+      await subscribe<string>("tray-navigate", (path) => {
+        if (["/history", "/settings", "/files"].includes(path))
+          void main.router.push(path);
+      });
     const workspace = main.createWorkspace();
     followUiLanguage(() => workspace.state.preferences.uiLanguage);
     app.provide(workspaceKey, workspace);
   }
-  if (native)
+  if (native && !tray)
     await subscribe<Settings>("settings-changed", (settings) =>
       setUiLanguage(settings.ui_language ?? "auto"),
     );

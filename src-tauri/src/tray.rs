@@ -1,4 +1,7 @@
 //! Native tray presentation reads current state after the UI dispatch hop.
+#[cfg(windows)]
+pub(crate) mod panel;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use parking_lot::Mutex;
@@ -20,7 +23,8 @@ use crate::{
 #[cfg(windows)]
 const RESTART_OVERLAY_MENU_ID: &str = "restart_overlay";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 enum Status {
     Ready,
     WakeListening,
@@ -245,7 +249,11 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
             .build(app)?,
     };
     icon.set_menu(Some(menu))?;
+    #[cfg(windows)]
+    icon.set_show_menu_on_left_click(false)?;
     icon.on_menu_event(menu_event);
+    #[cfg(windows)]
+    panel::bind(app, &icon);
     app.manage(TrayPresentation {
         show,
         #[cfg(windows)]
@@ -278,7 +286,11 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
 }
 
 fn menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
-    match event.id.as_ref() {
+    menu_action(app, event.id.as_ref());
+}
+
+fn menu_action(app: &AppHandle, action: &str) {
+    match action {
         #[cfg(windows)]
         RESTART_OVERLAY_MENU_ID => crate::webview_recovery::restart_overlay(app),
         "show" => {
@@ -348,22 +360,11 @@ fn menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
         "lira_live" => {
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
-                let view = app
+                let enabled = !app
                     .state::<crate::application::wake_lira::Runtime>()
-                    .snapshot();
-                let result = if view.active() {
-                    if let Some(id) = view.session_id {
-                        crate::application::wake_lira::stop(app.clone(), id)
-                            .await
-                            .map(|_| ())
-                    } else {
-                        Ok(())
-                    }
-                } else {
-                    app.state::<crate::application::wake_lira::Runtime>()
-                        .start(&app)
-                        .map(|_| ())
-                };
+                    .snapshot()
+                    .active();
+                let result = set_lira(&app, enabled).await;
                 if let Err(error) = result {
                     crate::events::emit_error(
                         &app,
@@ -378,6 +379,20 @@ fn menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
         "quit" => app.exit(0),
         _ => {}
     }
+}
+
+async fn set_lira(app: &AppHandle, enabled: bool) -> AppResult<()> {
+    let runtime = app.state::<crate::application::wake_lira::Runtime>();
+    let view = runtime.snapshot();
+    if view.active() == enabled {
+        return Ok(());
+    }
+    if enabled {
+        runtime.start(app)?;
+    } else if let Some(id) = view.session_id {
+        crate::application::wake_lira::stop(app.clone(), id).await?;
+    }
+    Ok(())
 }
 
 pub(crate) fn request_refresh(app: &AppHandle) {
@@ -411,10 +426,7 @@ pub(crate) fn request_refresh(app: &AppHandle) {
     });
 }
 
-fn refresh_on_ui(app: &AppHandle) -> AppResult<()> {
-    let Some(runtime) = app.try_state::<TrayPresentation>() else {
-        return Ok(());
-    };
+fn appearance(app: &AppHandle) -> Appearance {
     let state = app.state::<AppState>();
     let paused = state.is_dictation_paused();
     let lira = app
@@ -434,20 +446,30 @@ fn refresh_on_ui(app: &AppHandle) -> AppResult<()> {
     } else {
         base_status
     };
-    let appearance = Appearance {
+    Appearance {
         locale: state.settings().ui_language.resolve(),
         status: live_status,
         paused,
         lira_enabled: lira.active(),
         #[cfg(feature = "wake-word")]
         wake_enabled: state.settings().wake_word_enabled,
+    }
+}
+
+fn refresh_on_ui(app: &AppHandle) -> AppResult<()> {
+    let Some(runtime) = app.try_state::<TrayPresentation>() else {
+        return Ok(());
     };
+    let appearance = appearance(app);
+    // Shortcut and model changes can leave the native icon unchanged.
+    #[cfg(windows)]
+    panel::invalidate(app);
     if runtime.last.lock().as_ref() == Some(&appearance) {
         return Ok(());
     }
     runtime
         .pause
-        .set_text(pause_label(paused, appearance.locale))?;
+        .set_text(pause_label(appearance.paused, appearance.locale))?;
     runtime
         .show
         .set_text(if appearance.locale == UiLocale::En {
